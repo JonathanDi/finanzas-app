@@ -70,12 +70,18 @@ Montos: **enteros en COP, siempre positivos**; el signo lo da `type`.
 - **Category** `{id, name, type:'expense'|'income', icon, color, keywords:[], shared, fixed, order, updatedAt, deleted}`
   - `shared`: gasto compartido (apto, mercado…). `fixed`: costo fijo recurrente (cuota, Claro, gym).
 - **Budget** `{id:'YYYY-MM:categoryId', month:'YYYY-MM', categoryId, amount, updatedAt, deleted}`
-- **WishItem** `{id, name, price, priority:1|2|3 (1=alta), savedAmount, targetDate|null, status:'pending'|'bought'|'discarded', link, notes, createdAt, updatedAt, deleted}`
+- **WishItem** `{id, name, price, priority:1|2|3 (1=alta), savedAmount, targetDate|null, status:'pending'|'bought'|'discarded', link, notes, planMonthly, planStartMonth|null, planBaseSaved, createdAt, updatedAt, deleted}`
+  - Plan de ahorro (opcional; deseos anteriores no traen los campos = sin plan): `planMonthly` COP/mes (0 = sin plan),
+    `planStartMonth` 'YYYY-MM', `planBaseSaved` = lo ahorrado al guardar el plan (el cronograma parte de ahí).
+    "Abonar" solo suma a `savedAmount` (apartar dinero): **no** crea movimientos.
 - **Loan** `{id, direction:'received'|'given', person, principal, totalToPay, date:'YYYY-MM-DD', dueDate|null, installmentAmount, paymentDay:1..31|null, notes, status:'active'|'paid', createdAt, updatedAt, deleted}`
   - `received` = me prestaron (debo); `given` = yo presté (me deben). `principal` = dinero que se movió;
     `totalToPay` (≥ principal, por defecto igual) incluye intereses. `installmentAmount` 0 = sin cuota fija;
     `paymentDay` = día del mes de la cuota (31 se recorta al último día del mes). `dueDate` = fecha límite final.
-- **Settings** (store `meta`, clave/valor) — ver `DEFAULT_SETTINGS` en `model.js`.
+- **Settings** (store `meta`, filas `{key, value, updatedAt}`) — ver `DEFAULT_SETTINGS` en `model.js`.
+  - `SYNCED_SETTINGS` (preferencias: ingreso esperado, metas, umbrales…) se sincronizan con LWW **por clave**.
+  - `DEVICE_SETTINGS` (`syncRepo`, `syncToken`, `syncPath`, `lastSyncAt`, `lastPushAt`, `seeded`, `theme`) nunca salen del dispositivo.
+  - Filas de versiones anteriores sin `updatedAt` cuentan como `EPOCH_ISO` (pierden ante cualquier edición fechada).
 
 ### Regla contable de los préstamos
 Recibir un préstamo **no es un ingreso** y prestar **no es un gasto**: es deuda o dinero por cobrar, y
@@ -88,6 +94,10 @@ El saldo de un préstamo es `totalToPay − Σ pagos vinculados` (`analytics.loa
 categoría fija (las cuotas no se extrapolan como gasto variable). Ambas categorías se agregan solas a los
 usuarios existentes (`ensureSeeded` crea las categorías por defecto que falten).
 
+`ensureSeeded` **solo agrega** categorías por defecto cuyo `id` no exista (ni siquiera borrado) y con
+`updatedAt` fijo (2026-01-01): nunca pisa una categoría existente ni gana a una editada en otro dispositivo.
+Así llega `planilla` (Pago de planilla, fija), que ya existía en los datos sincronizados.
+
 ## Contratos entre módulos
 
 ### store.js (async)
@@ -99,8 +109,10 @@ put(store, obj): Promise<obj>            // pone updatedAt=now, guarda, notifica
 remove(store, id): Promise<void>         // soft delete: deleted=true, updatedAt=now
 bulkPut(store, objs, {fromSync=false}={}): Promise<void> // fromSync: respeta updatedAt entrante (LWW)
 getSetting(key, fallback): Promise<any>
-setSetting(key, value): Promise<void>
+setSetting(key, value): Promise<void>   // guarda {key, value, updatedAt: ahora}
 getSettings(): Promise<object>           // DEFAULT_SETTINGS mezclado con lo guardado
+getSyncedSettingEntries(): Promise<{[key]: {value, updatedAt}}>   // solo SYNCED_SETTINGS fijados alguna vez
+applySyncedSettings(entries): Promise<number>   // LWW contra lo guardado; notifica source:'sync'
 exportAll(): Promise<{app:'finanzas', version:1, exportedAt, transactions, categories, budgets, wishlist, loans, settings}>
 importAll(data, {mode:'merge'|'replace'}): Promise<void>
 ensureSeeded(): Promise<void>            // primera ejecución: categorías por defecto + data/seed.json
@@ -119,8 +131,10 @@ un respaldo anterior a los préstamos no borra los préstamos actuales, ni siqui
 ```js
 isConfigured(): Promise<boolean>
 syncNow(): Promise<{pushed:number, pulled:number, at:string}>   // lanza Error con mensaje legible
-startAutoSync(): void   // al abrir, al volver online, y 4s después del último cambio local (debounce)
-getStatus(): {state:'idle'|'syncing'|'error'|'off', lastSyncAt, error}
+startAutoSync(): void   // al abrir, al volver online, al volver a la app y 1,5 s después del último cambio local;
+                        // con la página oculta (visibilitychange hidden / pagehide) envía lo pendiente de inmediato
+getStatus(): {state:'idle'|'syncing'|'error'|'off', lastSyncAt, error, pending /*cambios locales sin enviar*/}
+mergeSettings(local, remote): {merged, toApply, pushed, changed}   // pura: LWW por clave de las preferencias
 onStatus(fn): () => void   // llama fn de inmediato con el estado actual
 testConnection(repo, token): Promise<{ok:true, repo, message}>  // exige repo PRIVADO; lanza Error legible
 configure(repo, token, path='finanzas.json'): Promise<resultado de syncNow | null>  // valida, guarda y sincroniza
@@ -129,7 +143,9 @@ Ajustes en `meta`: `syncRepo` ('usuario/repo'), `syncToken`, `syncPath`, `lastSy
 
 Protocolo (API REST de GitHub, `Authorization: Bearer <token>`, `X-GitHub-Api-Version: 2022-11-28`):
 1. `GET /repos/{repo}/contents/{path}` → `{content(base64), sha}`; 404 = archivo aún no existe.
-2. Documento remoto: `{app:'finanzas', version:1, updatedAt, transactions, categories, budgets, wishlist, loans}` (incluye borrados).
+2. Documento remoto: `{app:'finanzas', version:1, updatedAt, transactions, categories, budgets, wishlist, loans, settings}` (incluye borrados).
+   `settings: {clave: {value, updatedAt}}` (solo `SYNCED_SETTINGS`; se fusiona por clave, gana el `updatedAt` mayor;
+   empate con valores distintos → gana el remoto para converger; claves desconocidas se conservan).
    Las entidades salen de `SYNCED_STORES`. Un remoto sin `loans` (escrito por una versión anterior) se fusiona como
    lista vacía. Al reescribir se parte del documento remoto (`{...doc}`): las claves que esta versión no conoce se
    conservan, así ninguna diferencia de esquema entre versiones borra datos.
@@ -166,6 +182,12 @@ loanStatus({loans, transactions, today}) → [{...loan, paid, balance, progress 
   // installmentPendingThisMonth: min(cuota − pagado este mes, saldo); 0 si el préstamo empezó después del día de pago del mes.
 loansSummary(loanStatusList) → {owed, owedToMe, activeCount, pendingInstallmentsThisMonth /*solo recibidos*/,
   nextPayment:{loanId, person, date, amount}|null}
+wishPlan({item, today}) → {active, monthly, startMonth, remaining, monthsNeeded|null, etaMonth|null,
+  expectedSavedByNow|null, onTrack|null, diff /*ahorrado − esperado*/, done, started, schedule:[{month, amount, cumulative}]}
+  // la cuota de cada mes cuenta en ese mes: 2.200.000 a 300.000 desde 2026-12 → 8 meses, etaMonth '2027-07'.
+  // expectedSavedByNow incluye la cuota del mes en curso; onTrack = ahorrado ≥ esperado − una cuota.
+wishPlansSummary(wishlist, {month?, today?}) → {totalMonthly, count}
+  // con month: abono que toca ese mes (0 antes del inicio, última cuota parcial); sin month: suma de planMonthly
 ```
 
 ### alerts.js
@@ -178,6 +200,8 @@ computeAlerts({summary, prevSummary, transactions, wishlist, settings, today, lo
 //   loan-due:{id}:{YYYY-MM}    cuota pendiente a ≤5 días o atrasada → warning; a ≤15 días → info (hechos: info a ≤5 días)
 //   loan-done:{id}             success: saldo 0 pero sigue activo → sugerir "Marcar como pagado"
 //   allowance:{mes}            el "libre por día" descuenta también pendingLoanPayments
+// Deseos con plan (requiere `today`):
+//   wish-plan-behind:{id}      info: lo ahorrado va más de una cuota por debajo de lo esperado
 ```
 
 ### categorizer.js
@@ -200,3 +224,14 @@ normalize(text) → string // minúsculas, sin tildes, sin números
   (lo usan "Lo compré" en Deseos y "Registrar pago" en Préstamos). Con la categoría `pago-prestamo`/`cobro-prestamo`
   aparece un selector opcional de préstamo (`loanId`); editar un movimiento conserva su `loanId`.
 - Tema claro/oscuro automático. Español (Colombia), moneda COP sin decimales.
+- **Guardado sin "Guardar"** (Ajustes → Preferencias y categorías, Presupuesto): `autoSave` (components.js) guarda
+  400 ms después de la última tecla, al salir del campo y, sobre todo, al ocultarse la página
+  (`visibilitychange → hidden`, `pagehide`): iOS no dispara `change`/`blur` al minimizar la app instalada.
+  Mientras un campo de texto de la vista tiene el foco, `app.js` recarga datos pero no redibuja (en el celular
+  reemplazar el campo cerraría el teclado); redibuja al salir del campo.
+- **Botón de sincronización** (barra superior, celular y PC): "Local" (sin configurar → Ajustes), "Sincronizar"
+  (con punto naranja si hay cambios sin enviar), "Sincronizando…", "✓ Sincronizado hh:mm", "⚠ Error" (toca → mensaje).
+- Al arrancar se pide `navigator.storage.persist()` para que el navegador no borre IndexedDB.
+- **Deseos**: cada tarjeta tiene Eliminar (con confirmación), Abonar, Plan de ahorro (calculadora: cuota ↔ meses,
+  la cuota calculada se redondea hacia arriba a 10.000; mes de inicio; cronograma) y el avance real vs. esperado.
+  En Presupuesto, el ahorro planeado = ingreso esperado − presupuesto − planes de deseos del mes.

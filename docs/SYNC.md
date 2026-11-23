@@ -32,7 +32,8 @@ En la app: **Ajustes → Sincronización**
 - Probar conexión → debe decir *Conexión correcta … (privado)*. Luego Guardar.
 
 Repite en el otro dispositivo con el mismo repositorio y token. Desde ahí la app sincroniza sola:
-al abrirla, al recuperar internet, al volver a la pestaña y unos segundos después de cada cambio.
+al abrirla, al recuperar internet, al volver a la pestaña, 1,5 s después de cada cambio y de inmediato al
+minimizarla. También puedes tocar el botón de sincronización de la barra superior.
 
 ## 4. Cargar los datos del Excel (una sola vez, en un solo dispositivo)
 
@@ -61,6 +62,10 @@ dispositivos, gana la edición más reciente. Si los dos sincronizan al mismo ti
 que el archivo cambió y vuelve a fusionar (hasta 3 intentos). Los borrados se recuerdan 90 días en el
 archivo remoto para propagarse; un dispositivo que pase más de 90 días sin sincronizar podría
 reintroducir algo borrado.
+
+Las preferencias (ingreso mensual esperado, meta de ahorro, umbrales de alerta…) también se sincronizan,
+cada una por separado: gana el último cambio de cada preferencia. El tema, el repositorio y el token son de
+cada dispositivo.
 
 ## Límites
 

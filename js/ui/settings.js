@@ -5,7 +5,7 @@ import * as sync from '../sync.js';
 import { TX, createCategory, todayStr } from '../model.js';
 import { esc, number } from '../format.js';
 import {
-  toast, confirmDialog, download, transactionsCsv, moneyInputHtml, bindMoneyInput, parseMoney,
+  toast, confirmDialog, download, transactionsCsv, moneyInputHtml, bindMoneyInput, parseMoney, autoSave,
 } from './components.js';
 
 const THEMES = { auto: 'Automático', light: 'Claro', dark: 'Oscuro' };
@@ -204,9 +204,10 @@ function bindPrefs(el) {
   el.querySelectorAll('[data-pref]').forEach((input) => {
     const isMoney = input.classList.contains('money-input');
     if (isMoney) bindMoneyInput(input);
-    input.addEventListener('change', () => {
+    // Se guarda mientras se escribe (y al minimizar la app): ver autoSave.
+    autoSave(input, () => {
       const value = isMoney ? parseMoney(input.value) : Math.max(0, Math.min(100, Math.round(Number(input.value) || 0)));
-      store.setSetting(input.name, value);
+      return store.setSetting(input.name, value);
     });
   });
   el.querySelectorAll('[data-theme-opt]').forEach((b) => b.addEventListener('click', () => store.setSetting('theme', b.dataset.themeOpt)));
@@ -223,7 +224,7 @@ function categoriesCard(ctx) {
   };
   return `<section class="card" aria-labelledby="cats-title">
     <h2 id="cats-title">Categorías</h2>
-    <p class="hint" style="margin-top:4px">Las palabras clave ayudan a sugerir la categoría al escribir la descripción.</p>
+    <p class="hint" style="margin-top:4px">Las palabras clave ayudan a sugerir la categoría al escribir la descripción. Los cambios se guardan solos.</p>
     ${group(TX.EXPENSE, 'Gastos')}
     ${group(TX.INCOME, 'Ingresos')}
   </section>`;
@@ -263,11 +264,11 @@ function bindCategories(el, ctx) {
     const cat = ctx.catMap.get(id);
     d.addEventListener('toggle', () => { if (d.open) openCats.add(id); else openCats.delete(id); });
     const form = d.querySelector('form');
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
+    /** Guarda lo que tenga el formulario; false si falta el nombre. */
+    const saveCat = async () => {
       const f = new FormData(form);
       const name = String(f.get('name') || '').trim();
-      if (!name) { toast('La categoría necesita un nombre.'); return; }
+      if (!name) return false;
       await store.put('categories', {
         ...cat,
         name,
@@ -277,6 +278,14 @@ function bindCategories(el, ctx) {
         shared: f.has('shared'),
         fixed: f.has('fixed'),
       });
+      return true;
+    };
+    // Guardado automático (texto mientras se escribe; color y casillas al cambiar).
+    form.querySelectorAll('input.input').forEach((input) => autoSave(input, saveCat));
+    form.querySelectorAll('input[type="color"], input[type="checkbox"]').forEach((input) => input.addEventListener('change', saveCat));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!(await saveCat())) { toast('La categoría necesita un nombre.'); return; }
       toast('Categoría guardada ✓');
     });
     d.querySelector('[data-del-cat]').addEventListener('click', async () => {

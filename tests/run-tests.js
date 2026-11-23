@@ -1,11 +1,16 @@
 // Mini test runner sin dependencias. Abrir tests/tests.html desde un servidor estático
 // (p. ej. `python -m http.server` en la raíz del proyecto) y ver resultados en la página y consola.
 
-import { DEFAULT_CATEGORIES, DEFAULT_SETTINGS, createTransaction, createLoan, validateLoan } from '../js/model.js';
+import {
+  DEFAULT_CATEGORIES, DEFAULT_SETTINGS, SYNCED_SETTINGS, DEVICE_SETTINGS, EPOCH_ISO,
+  createTransaction, createLoan, validateLoan, createWishItem,
+} from '../js/model.js';
 import {
   monthSummary, dailySeries, monthlyTrend, categoryMonthlyMatrix, weekdayPattern,
   averageMonthlyNet, wishlistPlan, previousMonth, spendingByCategory, loanStatus, loansSummary,
+  wishPlan, wishPlansSummary,
 } from '../js/analytics.js';
+import { mergeSettings } from '../js/sync.js';
 import { computeAlerts } from '../js/alerts.js';
 import { parseQuickEntry, suggestCategory, normalize } from '../js/categorizer.js';
 import * as fx from './fixtures.js';
@@ -499,6 +504,158 @@ test('computeAlerts: préstamos', () => {
   const s = monthSummary({ transactions: smallTx, budgets: smallBudgets, categories: smallCategories, month: MONTH, today: TODAY, loans: [loan({ installmentAmount: 60000 })] });
   const allowance = computeAlerts({ summary: s, settings: DEFAULT_SETTINGS }).find((a) => a.id === 'allowance:2026-11');
   assert(allowance.message.includes('cuotas de préstamos'), allowance.message);
+});
+
+// ---------- planes de ahorro de deseos ----------
+const wish = (extra = {}) => ({
+  id: 'W1', name: 'Bici', price: 2200000, savedAmount: 0, priority: 2, status: 'pending', ...extra,
+});
+
+test('model: planilla por defecto y campos de plan en WishItem', () => {
+  const ids = DEFAULT_CATEGORIES.map((c) => c.id);
+  assertEqual(ids.indexOf('planilla'), ids.indexOf('servicios-apto') + 1, 'planilla va después de servicios-apto');
+  const { order, ...planilla } = DEFAULT_CATEGORIES.find((c) => c.id === 'planilla');
+  assertDeep(planilla, {
+    id: 'planilla', name: 'Pago de planilla', icon: '🧾', color: '#5c7cfa', type: 'expense',
+    keywords: ['planilla', 'pila', 'seguridad social', 'aportes', 'salud y pension', 'pension'], shared: false, fixed: true,
+  });
+  const old = createWishItem({ id: 'x', name: 'Viejo', price: 100 });   // deseo de una versión anterior
+  assertDeep([old.planMonthly, old.planStartMonth, old.planBaseSaved], [0, null, 0], 'sin plan por defecto');
+  const p = createWishItem({ name: 'Nuevo', planMonthly: '300000', planStartMonth: '2026-12', planBaseSaved: 5 });
+  assertDeep([p.planMonthly, p.planStartMonth, p.planBaseSaved], [300000, '2026-12', 5]);
+  assertEqual(createWishItem({ planStartMonth: 'dic' }).planStartMonth, null, 'mes inválido');
+});
+
+test('wishPlan: 2.200.000 a 300.000/mes desde dic 2026 → jul 2027', () => {
+  const p = wishPlan({ item: wish({ planMonthly: 300000, planStartMonth: '2026-12' }), today: '2026-11-22' });
+  assertDeep([p.active, p.remaining, p.monthsNeeded, p.etaMonth, p.started], [true, 2200000, 8, '2027-07', false]);
+  assertEqual(p.schedule.length, 8);
+  assertDeep(p.schedule[0], { month: '2026-12', amount: 300000, cumulative: 300000 });
+  assertDeep(p.schedule[7], { month: '2027-07', amount: 100000, cumulative: 2200000 }, 'última cuota parcial');
+  assertDeep([p.expectedSavedByNow, p.onTrack, p.diff], [0, true, 0], 'inicio en el futuro: nada esperado aún');
+});
+
+test('wishPlan: avance vs. esperado, base y plan en curso', () => {
+  const base = wish({ planMonthly: 300000, planStartMonth: '2026-09' });   // sep, oct, nov → 900.000
+  let p = wishPlan({ item: { ...base, savedAmount: 900000 }, today: '2026-11-10' });
+  assertDeep([p.expectedSavedByNow, p.onTrack, p.diff, p.started], [900000, true, 0, true]);
+  p = wishPlan({ item: { ...base, savedAmount: 600000 }, today: '2026-11-10' });
+  assertDeep([p.onTrack, p.diff], [true, -300000], 'falta solo la cuota de este mes');
+  p = wishPlan({ item: { ...base, savedAmount: 500000 }, today: '2026-11-10' });
+  assertEqual(p.onTrack, false, 'más de una cuota atrasado');
+  // Con base: 400.000 ya ahorrados al crear el plan → faltan 1.800.000 = 6 meses.
+  p = wishPlan({ item: wish({ savedAmount: 400000, planBaseSaved: 400000, planMonthly: 300000, planStartMonth: '2026-11' }), today: '2026-11-22' });
+  assertDeep([p.monthsNeeded, p.etaMonth, p.expectedSavedByNow, p.schedule[0].cumulative], [6, '2027-04', 700000, 700000]);
+  // Pasado el fin del plan, lo esperado se queda en el precio.
+  p = wishPlan({ item: { ...base, savedAmount: 1000000 }, today: '2028-01-01' });
+  assertDeep([p.expectedSavedByNow, p.onTrack], [2200000, false]);
+});
+
+test('wishPlan: precio cubierto, sin plan y deseos viejos', () => {
+  let p = wishPlan({ item: wish({ savedAmount: 2500000, planMonthly: 300000, planStartMonth: '2026-12' }), today: '2026-11-22' });
+  assertDeep([p.active, p.done, p.remaining, p.monthsNeeded, p.onTrack, p.schedule.length], [true, true, 0, 0, true, 0]);
+  p = wishPlan({ item: wish({ planMonthly: 0, planStartMonth: '2026-12' }), today: '2026-11-22' });
+  assertDeep([p.active, p.monthsNeeded, p.etaMonth, p.onTrack, p.schedule.length], [false, null, null, null, 0]);
+  p = wishPlan({ item: { id: 'v', name: 'Viejo', price: 100000, savedAmount: 0, status: 'pending' }, today: '2026-11-22' });
+  assertDeep([p.active, p.remaining], [false, 100000], 'sin campos de plan');
+  p = wishPlan({ item: wish({ price: 0, planMonthly: 100000 }), today: '2026-11-22' });
+  assertEqual(p.active, false, 'sin precio no hay plan');
+  p = wishPlan({ item: wish({ planMonthly: 500000 }), today: '2026-11-22' });
+  assertEqual(p.startMonth, '2026-11', 'sin mes de inicio arranca este mes');
+});
+
+test('wishPlansSummary', () => {
+  const wl = [
+    wish({ id: 'a', planMonthly: 300000, planStartMonth: '2026-12' }),                      // dic..jul, julio 100.000
+    wish({ id: 'b', price: 1000000, planMonthly: 200000, planStartMonth: '2026-11' }),      // nov..mar
+    wish({ id: 'c', planMonthly: 0 }),                                                       // sin plan
+    wish({ id: 'd', planMonthly: 100000, status: 'bought' }),
+    wish({ id: 'e', planMonthly: 100000, deleted: true }),
+    wish({ id: 'f', price: 500000, savedAmount: 500000, planMonthly: 100000 }),             // ya cubierto
+  ];
+  assertDeep(wishPlansSummary(wl), { totalMonthly: 500000, count: 2 }, 'sin mes: suma de cuotas');
+  assertDeep(wishPlansSummary(wl, { month: '2026-11', today: '2026-11-22' }), { totalMonthly: 200000, count: 1 }, 'a empieza en diciembre');
+  assertDeep(wishPlansSummary(wl, { month: '2026-12', today: '2026-11-22' }), { totalMonthly: 500000, count: 2 });
+  assertDeep(wishPlansSummary(wl, { month: '2027-07', today: '2026-11-22' }), { totalMonthly: 300000, count: 2 }, 'a: última cuota parcial; b: plan vencido sin completar → una cuota');
+  const bDone = wl.map((w) => (w.id === 'b' ? { ...w, savedAmount: 1000000 } : w));
+  assertDeep(wishPlansSummary(bDone, { month: '2027-07', today: '2026-11-22' }), { totalMonthly: 100000, count: 1 }, 'b completado no cuenta');
+  assertDeep(wishPlansSummary([], { month: '2026-11' }), { totalMonthly: 0, count: 0 });
+  assertDeep(wishPlansSummary(undefined), { totalMonthly: 0, count: 0 });
+});
+
+test('computeAlerts: plan de deseo atrasado', () => {
+  const wl = [
+    wish({ id: 'late', name: 'Bici', savedAmount: 300000, planMonthly: 300000, planStartMonth: '2026-09' }),   // esperado 900.000
+    wish({ id: 'ok', name: 'Tenis', price: 600000, savedAmount: 300000, planMonthly: 100000, planStartMonth: '2026-11' }),
+  ];
+  const alerts = computeAlerts({ summary: small(), wishlist: wl, settings: DEFAULT_SETTINGS, today: TODAY });
+  const ids = alerts.map((a) => a.id);
+  assert(ids.includes('wish-plan-behind:late'), `atrasado en ${ids}`);
+  assert(!ids.includes('wish-plan-behind:ok'), 'al día no alerta');
+  const a = alerts.find((x) => x.id === 'wish-plan-behind:late');
+  assertEqual(a.level, 'info');
+  assert(a.message.includes('900.000') && a.message.includes('600.000'), a.message);
+  const noToday = computeAlerts({ summary: small(), wishlist: wl, settings: DEFAULT_SETTINGS });
+  assert(!noToday.some((x) => x.id.startsWith('wish-plan-behind')), 'sin today no evalúa planes');
+});
+
+// ---------- sincronización de preferencias ----------
+test('settings: claves sincronizadas y propias del dispositivo', () => {
+  for (const k of ['syncToken', 'syncRepo', 'syncPath', 'lastSyncAt', 'lastPushAt', 'seeded', 'theme']) {
+    assert(!SYNCED_SETTINGS.includes(k), `${k} no se sincroniza`);
+    assert(DEVICE_SETTINGS.includes(k), `${k} es del dispositivo`);
+  }
+  for (const k of ['monthlyIncomeExpected', 'savingsGoalPct', 'warnPct']) assert(SYNCED_SETTINGS.includes(k), `${k} se sincroniza`);
+});
+
+test('mergeSettings: LWW por clave entre dos dispositivos', () => {
+  const T1 = '2026-11-20T10:00:00.000Z';
+  const T2 = '2026-11-21T10:00:00.000Z';
+  const T3 = '2026-11-22T10:00:00.000Z';
+  // Celular (local) cambió el ingreso el 22; el PC (remoto) cambió la meta de ahorro el 21.
+  const phone = {
+    monthlyIncomeExpected: { value: 5000000, updatedAt: T3 },
+    savingsGoalPct: { value: 20, updatedAt: T1 },
+    warnPct: { value: 70, updatedAt: T2 },
+  };
+  const remote = {
+    monthlyIncomeExpected: { value: 4000000, updatedAt: T1 },
+    savingsGoalPct: { value: 30, updatedAt: T2 },
+    warnPct: { value: 70, updatedAt: T2 },
+    futuraPreferencia: { value: 'x', updatedAt: T1 },   // de una versión más nueva: se conserva, no se aplica
+  };
+  const m = mergeSettings(phone, remote);
+  assertDeep(m.toApply, { savingsGoalPct: { value: 30, updatedAt: T2 } }, 'gana el PC en la meta');
+  assertDeep(m.merged.monthlyIncomeExpected, { value: 5000000, updatedAt: T3 }, 'gana el celular en el ingreso');
+  assertDeep(m.merged.savingsGoalPct, remote.savingsGoalPct);
+  assertDeep(m.merged.futuraPreferencia, remote.futuraPreferencia, 'clave desconocida conservada');
+  assertDeep([m.pushed, m.changed], [1, true]);
+
+  // El PC después recibe el documento fusionado: aplica el ingreso, no envía nada.
+  const pc = { monthlyIncomeExpected: remote.monthlyIncomeExpected, savingsGoalPct: remote.savingsGoalPct, warnPct: remote.warnPct };
+  const m2 = mergeSettings(pc, m.merged);
+  assertDeep(m2.toApply, { monthlyIncomeExpected: { value: 5000000, updatedAt: T3 } });
+  assertDeep([m2.pushed, m2.changed], [0, false], 'nada que reescribir');
+});
+
+test('mergeSettings: remoto sin settings, filas viejas sin fecha y entradas inválidas', () => {
+  const local = { monthlyIncomeExpected: { value: 3000000 } };   // fila de una versión anterior (sin updatedAt)
+  let m = mergeSettings(local, undefined);
+  assertDeep(m.merged, { monthlyIncomeExpected: { value: 3000000, updatedAt: EPOCH_ISO } }, 'se migra con fecha época');
+  assertDeep([m.pushed, m.changed, Object.keys(m.toApply).length], [1, true, 0]);
+  // Cualquier edición fechada gana a una fila sin fecha.
+  m = mergeSettings(local, { monthlyIncomeExpected: { value: 1, updatedAt: '2026-01-01T00:00:00.000Z' } });
+  assertDeep(m.toApply, { monthlyIncomeExpected: { value: 1, updatedAt: '2026-01-01T00:00:00.000Z' } });
+  // Empate de fecha con valores distintos: gana el remoto (convergencia).
+  m = mergeSettings({ warnPct: { value: 80, updatedAt: EPOCH_ISO } }, { warnPct: { value: 90, updatedAt: EPOCH_ISO } });
+  assertDeep([m.toApply.warnPct?.value, m.changed], [90, false]);
+  // Remoto mal formado o con claves no sincronizables: no se aplican.
+  m = mergeSettings({}, { theme: { value: 'dark', updatedAt: '2026-11-01T00:00:00.000Z' }, warnPct: 'basura' });
+  assertDeep(m.toApply, {}, 'tema y basura no se aplican');
+  m = mergeSettings({ warnPct: { value: 75, updatedAt: '2026-11-01T00:00:00.000Z' } }, { warnPct: 'basura' });
+  assertDeep([m.merged.warnPct.value, m.changed], [75, true], 'lo local reemplaza la entrada inválida');
+  m = mergeSettings({}, []);
+  assertDeep([m.merged, m.changed], [{}, false], 'remoto no-objeto');
 });
 
 run();

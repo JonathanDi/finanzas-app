@@ -2,9 +2,11 @@
 
 import * as store from '../store.js';
 import { TX, createBudget } from '../model.js';
-import { previousMonth } from '../analytics.js';
+import { previousMonth, wishPlansSummary } from '../analytics.js';
 import { esc, money, pct, monthLabel } from '../format.js';
-import { monthNav, meter, statusTag, catIcon, moneyInputHtml, bindMoneyInput, parseMoney, toast, confirmDialog } from './components.js';
+import {
+  monthNav, meter, statusTag, catIcon, moneyInputHtml, bindMoneyInput, parseMoney, toast, confirmDialog, autoSave,
+} from './components.js';
 import { summarize } from './home.js';
 
 export function render(el, ctx) {
@@ -14,7 +16,9 @@ export function render(el, ctx) {
   const cats = ctx.categories.filter((c) => c.type === TX.EXPENSE);
   const total = cats.reduce((n, c) => n + (budgetOf.get(c.id)?.amount || 0), 0);
   const income = Number(ctx.settings.monthlyIncomeExpected) || 0;
-  const planned = income - total;
+  // Lo apartado cada mes para planes de ahorro de deseos sale del ahorro planeado.
+  const wishMonthly = wishPlansSummary(ctx.wishlist, { month: ctx.month, today: ctx.today }).totalMonthly;
+  const planned = income - total - wishMonthly;
   const goal = Number(ctx.settings.savingsGoalPct) || 0;
 
   el.innerHTML = `
@@ -38,7 +42,7 @@ export function render(el, ctx) {
             </tr></tfoot>
           </table>
         </div>
-        <p class="hint" style="margin-top:10px">Los cambios se guardan al salir de cada campo.</p>
+        <p class="hint" style="margin-top:10px">Los cambios se guardan solos mientras escribes.</p>
       </section>
       <section class="card span-4" aria-labelledby="plan-title">
         <h2 id="plan-title">Plan del mes</h2>
@@ -48,28 +52,25 @@ export function render(el, ctx) {
         </label>
         <div style="margin-top:12px">
           <div class="kv"><span>Presupuesto total</span><strong class="num">${esc(money(total))}</strong></div>
-          <div class="kv"><span>Ahorro planeado</span><strong class="num ${income ? (planned >= 0 ? 'good' : 'bad') : ''}">${income ? esc(money(planned)) : '—'}</strong></div>
+          ${wishMonthly > 0 ? `<div class="kv"><span>Ahorro planeado para deseos</span><a class="num" href="#/deseos">${esc(money(wishMonthly))}/mes</a></div>` : ''}
+          <div class="kv"><span>Ahorro planeado${wishMonthly > 0 ? ' (después de deseos)' : ''}</span><strong class="num ${income ? (planned >= 0 ? 'good' : 'bad') : ''}">${income ? esc(money(planned)) : '—'}</strong></div>
           <div class="kv"><span>Tasa de ahorro planeada</span><span class="num">${income ? `${esc(pct(planned / income))} <span class="muted small">(meta ${goal} %)</span>` : '—'}</span></div>
         </div>
         <p class="hint" style="margin-top:10px">${income
-    ? (planned / income * 100 >= goal ? 'Tu plan cumple la meta de ahorro.' : `Para ahorrar el ${goal} % el presupuesto debería ser como máximo ${esc(money(income * (1 - goal / 100)))}.`)
+    ? (planned / income * 100 >= goal ? 'Tu plan cumple la meta de ahorro.' : `Para ahorrar el ${goal} % el presupuesto${wishMonthly > 0 ? ' más los planes de deseos' : ''} debería ser como máximo ${esc(money(income * (1 - goal / 100)))}.`)
     : 'Escribe tu ingreso esperado para ver cuánto ahorrarías con este presupuesto.'}</p>
       </section>
     </div>`;
 
+  // Guardado automático mientras se escribe y al minimizar la app (iOS no dispara 'change'): ver autoSave.
   el.querySelectorAll('input[data-cat]').forEach((input) => {
     bindMoneyInput(input);
-    input.addEventListener('change', async () => {
-      const amount = parseMoney(input.value);
-      const existing = budgetOf.get(input.dataset.cat);
-      if ((existing?.amount || 0) === amount) return;
-      await store.put('budgets', createBudget({ month: ctx.month, categoryId: input.dataset.cat, amount }));
-    });
+    autoSave(input, () => store.put('budgets', createBudget({ month: ctx.month, categoryId: input.dataset.cat, amount: parseMoney(input.value) })));
   });
 
   const incomeInput = el.querySelector('input[name="income"]');
   bindMoneyInput(incomeInput);
-  incomeInput.addEventListener('change', () => store.setSetting('monthlyIncomeExpected', parseMoney(incomeInput.value)));
+  autoSave(incomeInput, () => store.setSetting('monthlyIncomeExpected', parseMoney(incomeInput.value)));
 
   el.querySelector('[data-copy]').addEventListener('click', () => copyPrevious(ctx, budgetOf));
 }

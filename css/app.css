@@ -133,7 +133,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 }
 .brand { display: flex; align-items: center; gap: 8px; color: var(--ink); text-decoration: none; font-weight: 650; }
 .brand img { border-radius: 8px; }
-.topbar-month { color: var(--muted); font-size: .85rem; text-transform: capitalize; }
+.topbar-month { color: var(--muted); font-size: .85rem; text-transform: capitalize; white-space: nowrap; }
 .sync-status {
   margin-left: auto; display: inline-flex; align-items: center; gap: 6px;
   border: 1px solid var(--line); background: var(--surface); border-radius: 999px;
@@ -143,7 +143,27 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .sync-status[data-state="idle"] .dot { background: var(--good); }
 .sync-status[data-state="syncing"] .dot { background: var(--accent); animation: pulse 1s infinite alternate; }
 .sync-status[data-state="error"] .dot { background: var(--danger); }
+.sync-status[data-state="error"] { color: var(--danger-ink); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+.sync-status:hover { background: var(--surface-2); }
+.sync-status { position: relative; white-space: nowrap; }
+/* Girando mientras sincroniza */
+.sync-status[data-state="syncing"] .dot {
+  width: 12px; height: 12px; background: none; border: 2px solid var(--accent); border-right-color: transparent;
+  animation: spin .8s linear infinite;
+}
+/* Punto de "cambios sin sincronizar" */
+.sync-pending {
+  display: none; position: absolute; top: -3px; right: -3px; width: 11px; height: 11px; border-radius: 50%;
+  background: var(--warn); border: 2px solid var(--bg);
+}
+.sync-status[data-pending="true"] .sync-pending { display: block; }
+@media (max-width: 479px) {
+  .sync-status .sync-label, .topbar-month[data-short] { font-size: 0; }
+  .sync-status .sync-label::after { content: attr(data-short); font-size: .78rem; }
+  .topbar-month[data-short]::after { content: attr(data-short); font-size: .85rem; }
+}
 @keyframes pulse { to { opacity: .3; } }
+@keyframes spin { to { transform: rotate(360deg); } }
 .icon-btn {
   display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: 12px;
   color: var(--ink-2); background: none; border: 0; cursor: pointer; text-decoration: none;
@@ -462,6 +482,18 @@ table.table { width: 100%; border-collapse: collapse; font-size: .88rem; }
 .prio.p2 { background: color-mix(in srgb, var(--warn) 20%, transparent); color: var(--warn-ink); }
 .plan-line { font-size: .85rem; color: var(--ink-2); }
 .plan-line.bad { color: var(--danger-ink); }
+.plan-line.good { color: var(--good-ink); }
+.wish-top-end { display: flex; align-items: center; gap: 2px; margin: -8px -8px 0 0; }
+.wish-del { width: 40px; height: 40px; color: var(--muted); }
+.wish-del:hover { color: var(--danger-ink); }
+.wish-del svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.plan-progress.good { color: var(--good-ink); }
+.plan-progress.warn { color: var(--warn-ink); }
+.plan-progress.bad { color: var(--danger-ink); }
+.plan-eta { font-size: 1.05rem; }
+.plan-result { display: grid; gap: 8px; }
+.plan-table td, .plan-table th { padding: 6px; }
+.plan-table tfoot td { font-weight: 400; }
 
 /* Préstamos (tarjetas con la misma grilla que Deseos) */
 .loan-grid { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }

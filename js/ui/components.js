@@ -27,6 +27,58 @@ export function bindMoneyInput(input) {
   });
 }
 
+/* ---------- Guardado automático de campos editables ---------- */
+
+// iOS no dispara 'change'/'blur' si la app se minimiza con un campo enfocado: lo escrito se perdía.
+// Por eso los campos que se guardan solos lo hacen mientras se escribe (con espera corta) y todo lo
+// pendiente se guarda al ocultarse la página (visibilitychange → hidden, pagehide).
+const pendingSaves = new Map();   // input → función que guarda ya
+let flushBound = false;
+
+/** Guarda de inmediato todos los campos con cambios sin guardar. */
+export function flushPendingSaves() {
+  for (const run of [...pendingSaves.values()]) run();
+}
+
+function bindFlushOnHide() {
+  if (flushBound) return;
+  flushBound = true;
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushPendingSaves(); });
+  window.addEventListener('pagehide', flushPendingSaves);
+}
+
+/**
+ * Guarda un campo sin depender de 'change': `save(input)` se llama `delay` ms después de la última
+ * tecla, al salir del campo y al ocultarse la página. Solo guarda si el texto cambió desde el último
+ * guardado. Mientras se escribe, un campo vacío no se guarda (se está borrando para reescribir);
+ * al salir o al ocultarse sí. `save` puede ser async; los errores se muestran en un toast.
+ */
+export function autoSave(input, save, { delay = 400 } = {}) {
+  bindFlushOnHide();
+  let timer = null;
+  let last = input.value;
+  const run = (typing = false) => {
+    clearTimeout(timer);
+    timer = null;
+    if (typing && input.value.trim() === '') return;   // sigue pendiente: se guarda al salir/ocultar
+    pendingSaves.delete(input);
+    if (input.value === last) return;
+    last = input.value;
+    const fail = (err) => {
+      console.error('[autoSave] no se pudo guardar', err);
+      toast('No se pudo guardar el cambio. Intenta de nuevo.');
+    };
+    try { Promise.resolve(save(input)).catch(fail); } catch (err) { fail(err); }
+  };
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    pendingSaves.set(input, () => run(false));
+    timer = setTimeout(() => run(true), delay);
+  });
+  input.addEventListener('change', () => run(false));
+  input.addEventListener('blur', () => run(false));
+}
+
 export function moneyInputHtml({ name, value = 0, label, attrs = '' }) {
   return `<input class="input money-input" name="${esc(name)}" type="text" inputmode="numeric" autocomplete="off"
     ${label ? `aria-label="${esc(label)}"` : ''} value="${value ? number(value) : ''}" placeholder="0" ${attrs}>`;

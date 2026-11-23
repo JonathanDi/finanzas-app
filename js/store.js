@@ -10,7 +10,7 @@
 //   key:    solo para op 'setting' (nombre del ajuste)
 
 import {
-  STORE_NAMES, SYNCED_STORES, DEFAULT_CATEGORIES, DEFAULT_SETTINGS,
+  STORE_NAMES, SYNCED_STORES, DEFAULT_CATEGORIES, DEFAULT_SETTINGS, SYNCED_SETTINGS, EPOCH_ISO,
   createTransaction, createCategory, createBudget, createWishItem, createLoan, nowISO,
 } from './model.js';
 
@@ -199,11 +199,49 @@ export async function getSetting(key, fallback) {
   return fallback !== undefined ? fallback : DEFAULT_SETTINGS[key];
 }
 
+// Cada fila de 'meta' es {key, value, updatedAt}. updatedAt permite fusionar por clave (LWW) las
+// preferencias sincronizadas; filas de versiones anteriores no lo traen y cuentan como EPOCH_ISO.
+
 export async function setSetting(key, value) {
   const { tx, os } = await objectStore('meta', 'readwrite');
-  os.put({ key, value });
+  os.put({ key, value, updatedAt: nowISO() });
   await txDone(tx);
   notify({ store: 'meta', op: 'setting', key, source: 'local' });
+}
+
+/**
+ * Preferencias sincronizables guardadas en este dispositivo: {clave: {value, updatedAt}}.
+ * Solo las que el usuario fijó alguna vez (los valores por defecto no se envían).
+ */
+export async function getSyncedSettingEntries() {
+  const rows = await getAll('meta', { includeDeleted: true });
+  const out = {};
+  for (const r of rows) {
+    if (SYNCED_SETTINGS.includes(r.key)) out[r.key] = { value: r.value, updatedAt: r.updatedAt || EPOCH_ISO };
+  }
+  return out;
+}
+
+/**
+ * Aplica preferencias recibidas por sincronización ({clave: {value, updatedAt}}), respetando LWW
+ * contra lo guardado (solo claves sincronizables). Devuelve cuántas escribió.
+ */
+export async function applySyncedSettings(entries) {
+  const list = Object.entries(entries || {}).filter(([k, e]) => SYNCED_SETTINGS.includes(k) && e && typeof e === 'object');
+  if (!list.length) return 0;
+  const { tx, os } = await objectStore('meta', 'readwrite');
+  let written = 0;
+  for (const [key, e] of list) {
+    const g = os.get(key);
+    g.onsuccess = () => {
+      const cur = g.result;
+      const ts = String(e.updatedAt || EPOCH_ISO);
+      if (!cur || ts >= String(cur.updatedAt || EPOCH_ISO)) { os.put({ key, value: e.value, updatedAt: ts }); written++; }
+    };
+  }
+  await txDone(tx);
+  if (written) notify({ store: 'meta', op: 'setting', source: 'sync' });
+  return written;
 }
 
 export async function getSettings() {

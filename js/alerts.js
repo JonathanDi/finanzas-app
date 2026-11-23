@@ -3,7 +3,7 @@
 
 import { TX, LOAN, DEFAULT_SETTINGS, monthKey } from './model.js';
 import { money, moneyShort, pct, monthLabel, dateLabel, daysInMonth } from './format.js';
-import { previousMonth } from './analytics.js';
+import { previousMonth, wishPlan } from './analytics.js';
 
 const LEVEL_ORDER = { danger: 0, warning: 1, info: 2, success: 3 };
 const MAX_ALERTS = 12;
@@ -50,13 +50,13 @@ const listNames = (items, max = 3) => {
  * @param {object[]} [args.transactions] todas las transacciones (historial para medianas y picos)
  * @param {object[]} [args.wishlist]
  * @param {object} [args.settings] Settings (DEFAULT_SETTINGS mezclado con lo guardado)
- * @param {string} [args.today] 'YYYY-MM-DD' (aceptado por contrato; la posición en el mes ya viene en `summary`)
+ * @param {string} [args.today] 'YYYY-MM-DD' (la posición en el mes ya viene en `summary`; se usa para los planes de deseos)
  * @param {object[]} [args.loanStatuses] resultado de analytics.loanStatus (calculado con el mismo `today`)
  * @returns {{id:string, level:'danger'|'warning'|'info'|'success', icon:string, title:string,
  *   message:string, categoryId?:string, action?:{label:string, href:string}}[]}
  *   ordenadas danger > warning > info > success, máximo 12.
  */
-export function computeAlerts({ summary, prevSummary, transactions = [], wishlist = [], settings = {}, loanStatuses = [] } = {}) {
+export function computeAlerts({ summary, prevSummary, transactions = [], wishlist = [], settings = {}, loanStatuses = [], today } = {}) {
   if (!summary || !summary.month) return [];
   const cfg = { ...DEFAULT_SETTINGS, ...settings };
   const ctx = {
@@ -69,6 +69,7 @@ export function computeAlerts({ summary, prevSummary, transactions = [], wishlis
     savingsGoal: ratio(cfg.savingsGoalPct, 20),
     largeMultiplier: Number(cfg.largeExpenseMultiplier) || 3,
     largeMin: Number(cfg.largeExpenseMin) || 0,
+    today,
   };
 
   const alerts = [
@@ -79,6 +80,7 @@ export function computeAlerts({ summary, prevSummary, transactions = [], wishlis
     ...incomeAlerts(ctx),
     ...spikeAlerts(ctx),
     ...wishlistAlerts(ctx),
+    ...wishPlanAlerts(ctx),
     ...loanAlerts(ctx),
   ];
   return alerts
@@ -321,6 +323,26 @@ function wishlistAlerts({ s, wishlist }) {
       title: ready.length === 1 ? `Ya puedes comprar: ${ready[0].name}` : `Ya puedes comprar ${ready.length} deseos`,
       message: `Con lo ahorrado${available > 0 ? ` y el excedente del mes (${money(available)})` : ''} te alcanza para `
         + `${listNames(ready.map((w) => `${w.name} (${moneyShort(w.price)})`))}.`,
+    });
+  }
+  return out;
+}
+
+/** Planes de ahorro de deseos atrasados más de una cuota (solo con `today`). */
+function wishPlanAlerts({ wishlist, today }) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today || '')) return [];
+  const out = [];
+  for (const w of wishlist) {
+    const p = wishPlan({ item: w, today });
+    if (!p.active || p.done || p.onTrack !== false) continue;
+    const saved = Number(w.savedAmount) || 0;
+    out.push({
+      id: `wish-plan-behind:${w.id}`, level: 'info', icon: '🐢',
+      action: { label: 'Abonar', href: ROUTES.wishlist },
+      title: `${w.name}: vas atrasado en tu plan de ahorro`,
+      message: `Llevas ${money(saved)} y según tu plan de ${money(p.monthly)}/mes deberías llevar `
+        + `${money(p.expectedSavedByNow)}. Abona ${money(p.expectedSavedByNow - saved)} para ponerte al día `
+        + `y comprarlo en ${monthLabel(p.etaMonth)}.`,
     });
   }
   return out;

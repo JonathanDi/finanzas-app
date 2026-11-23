@@ -7,19 +7,24 @@
 //   3. Ganadores remotos → se aplican localmente con bulkPut(fromSync:true).
 //   4. Si el documento fusionado difiere del remoto → PUT con el sha leído.
 //      Si otro dispositivo escribió entre medio (409/422), se repite el ciclo (máx. 3 intentos).
+//
+// Las preferencias del usuario (SYNCED_SETTINGS) viajan en `settings: {clave: {value, updatedAt}}`
+// y se fusionan por clave con last-write-wins (mergeSettings). Los ajustes del dispositivo
+// (token, repo, tema…) nunca salen de él.
 
 import * as store from './store.js';
-import { SYNCED_STORES, nowISO } from './model.js';
+import { SYNCED_STORES, SYNCED_SETTINGS, EPOCH_ISO, nowISO } from './model.js';
 
 const API = 'https://api.github.com';
 const TIMEOUT_MS = 15000;
-const DEBOUNCE_MS = 4000;
+const DEBOUNCE_MS = 1500;            // espera tras el último cambio local antes de enviar
 const MAX_ATTEMPTS = 3;
 const TOMBSTONE_TTL_DAYS = 90;           // borrados más viejos se podan del archivo remoto
 const MIN_FOCUS_INTERVAL_MS = 30000;     // al volver a la pestaña, no sincronizar si se hizo hace <30 s
 const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
 
-let status = { state: 'off', lastSyncAt: null, error: null };
+// pending: hay cambios locales que aún no llegaron al repositorio.
+let status = { state: 'off', lastSyncAt: null, error: null, pending: false };
 const statusListeners = new Set();
 
 let running = null;     // promesa de la sincronización en curso
@@ -27,6 +32,8 @@ let rerun = false;      // llegaron cambios/solicitudes mientras se sincronizaba
 let debounceTimer = null;
 let autoStarted = false;
 let lastSuccessMs = 0;
+let dirtySeq = 0;       // cuenta cambios locales sincronizables
+let syncedSeq = 0;      // último dirtySeq incluido en una sincronización exitosa
 
 class ConflictError extends Error {}
 
@@ -212,6 +219,46 @@ function mergeEntity(localList, remoteList, cutoffIso) {
   return { merged, toApply, pushed, changed };
 }
 
+/**
+ * Fusiona preferencias por clave (función pura).
+ * @param {object} local  {clave: {value, updatedAt}} de este dispositivo (solo claves sincronizables)
+ * @param {object} [remote] `settings` del documento remoto (puede faltar o venir mal formado)
+ * @returns {{merged:object, toApply:object, pushed:number, changed:boolean}}
+ *  - merged:  `settings` para el remoto; conserva claves remotas desconocidas (versiones más nuevas)
+ *  - toApply: ganadores remotos a guardar localmente (solo claves sincronizables)
+ *  - pushed:  claves locales que el remoto no tenía o tenía más viejas
+ * Sin updatedAt cuenta como EPOCH_ISO. Empate de fecha con valores distintos → gana el remoto
+ * (así los dispositivos convergen aunque ambos traigan ajustes viejos sin fecha).
+ */
+export function mergeSettings(local = {}, remote = undefined) {
+  const rem = remote && typeof remote === 'object' && !Array.isArray(remote) ? remote : {};
+  const valid = (e) => e && typeof e === 'object' && 'value' in e;
+  const ts = (e) => String(e?.updatedAt || EPOCH_ISO);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const merged = { ...rem };
+  const toApply = {};
+  let pushed = 0;
+  let changed = false;
+  for (const key of new Set([...Object.keys(local || {}), ...Object.keys(rem)])) {
+    const l = valid(local?.[key]) ? local[key] : null;
+    const r = valid(rem[key]) ? rem[key] : null;
+    if (!l) {
+      if (r && SYNCED_SETTINGS.includes(key)) toApply[key] = r;
+      continue;
+    }
+    if (r && (ts(r) > ts(l) || (ts(r) === ts(l) && !same(r.value, l.value)))) {
+      toApply[key] = r;
+      continue;
+    }
+    if (!r || ts(l) > ts(r)) {
+      merged[key] = { value: l.value, updatedAt: ts(l) };
+      pushed++;
+      changed = true;
+    }
+  }
+  return { merged, toApply, pushed, changed };
+}
+
 // ───────────────────────── Sincronización ─────────────────────────
 
 /** Nunca hay dos sincronizaciones a la vez: si ya hay una, se devuelve esa y se agenda otra. */
@@ -231,6 +278,7 @@ async function runSync() {
     throw new Error('La sincronización no está configurada. Ve a Ajustes.');
   }
   setStatus({ state: 'syncing', error: null });
+  const seq = dirtySeq;
   try {
     if (navigator.onLine === false) throw new Error('Sin conexión a internet.');
     if (!REPO_RE.test(s.syncRepo)) throw new Error('El repositorio configurado no es válido (usuario/repositorio).');
@@ -250,7 +298,8 @@ async function runSync() {
     await store.setSetting('lastSyncAt', at);
     if (totals.pushed) await store.setSetting('lastPushAt', at);
     lastSuccessMs = Date.now();
-    setStatus({ state: 'idle', lastSyncAt: at, error: null });
+    syncedSeq = Math.max(syncedSeq, seq);
+    setStatus({ state: 'idle', lastSyncAt: at, error: null, pending: dirtySeq > syncedSeq });
     return { pushed: totals.pushed, pulled: totals.pulled, at };
   } catch (err) {
     setStatus({ state: 'error', error: err.message });
@@ -282,6 +331,13 @@ async function syncCycle(repo, token, path, totals) {
     changed = changed || m.changed;
   }
 
+  // Preferencias (LWW por clave). Sin ajustes de ningún lado no se agrega la clave al documento.
+  const ms = mergeSettings(await store.getSyncedSettingEntries(), doc?.settings);
+  if (Object.keys(ms.toApply).length) totals.pulled += await store.applySyncedSettings(ms.toApply);
+  if (Object.keys(ms.merged).length || (doc && 'settings' in doc)) out.settings = ms.merged;
+  pushed += ms.pushed;
+  changed = changed || ms.changed;
+
   if (changed) {
     await gh(contentsPath(repo, path), token, {
       method: 'PUT',
@@ -304,9 +360,25 @@ async function autoSync() {
   } catch { /* ya reflejado en el estado */ }
 }
 
+/** Agenda una sincronización tras DEBOUNCE_MS; con la página oculta (app minimizada) va de inmediato. */
 function schedule() {
   clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(autoSync, DEBOUNCE_MS);
+  debounceTimer = null;
+  if (document.visibilityState === 'hidden') { autoSync(); return; }
+  debounceTimer = setTimeout(() => { debounceTimer = null; autoSync(); }, DEBOUNCE_MS);
+}
+
+function markDirty() {
+  dirtySeq++;
+  if (!status.pending) setStatus({ pending: true });
+}
+
+/** Al ocultarse la página (iOS puede congelarla en cualquier momento) se envía lo pendiente ya. */
+function flushOnHide() {
+  if (!debounceTimer && !status.pending) return;
+  clearTimeout(debounceTimer);
+  debounceTimer = null;
+  autoSync();
 }
 
 export function startAutoSync() {
@@ -320,14 +392,18 @@ export function startAutoSync() {
 
   window.addEventListener('online', autoSync);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && Date.now() - lastSuccessMs > MIN_FOCUS_INTERVAL_MS) autoSync();
+    if (document.visibilityState === 'hidden') { flushOnHide(); return; }
+    if (status.pending || status.state === 'error' || Date.now() - lastSuccessMs > MIN_FOCUS_INTERVAL_MS) autoSync();
   });
+  window.addEventListener('pagehide', flushOnHide);
 
   store.subscribe((evt) => {
     // Solo cambios hechos aquí: los aplicados por el propio sync ('sync') o por otra
     // pestaña ('remote', que sincroniza por su cuenta) no deben disparar otro envío.
     if (evt.source !== 'local') return;
-    if (SYNCED_STORES.includes(evt.store)) schedule();
-    else if (evt.store === 'meta' && ['syncRepo', 'syncToken', 'syncPath'].includes(evt.key)) schedule();
+    if (SYNCED_STORES.includes(evt.store) || (evt.store === 'meta' && SYNCED_SETTINGS.includes(evt.key))) {
+      markDirty();
+      schedule();
+    } else if (evt.store === 'meta' && ['syncRepo', 'syncToken', 'syncPath'].includes(evt.key)) schedule();
   });
 }

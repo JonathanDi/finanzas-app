@@ -33,6 +33,9 @@ export const DEFAULT_CATEGORIES = [
   c('ingles', 'Inglés', '🗣️', '#5f3dc4', { fixed: true, keywords: ['ingles', 'english', 'clase ingles'] }),
   c('cuota-apto', 'Cuota apto', '🏠', '#364fc7', { shared: true, fixed: true, keywords: ['cuota apto', 'arriendo', 'cuota', 'hipoteca', 'administracion'] }),
   c('servicios-apto', 'Servicios apto', '💡', '#0c8599', { shared: true, fixed: true, keywords: ['servicios', 'luz', 'agua', 'gas', 'internet', 'enel', 'codensa', 'acueducto', 'vanti'] }),
+  // Aportes a seguridad social (PILA). Ya existe en los datos sincronizados del usuario con esta misma forma:
+  // ensureSeeded solo la crea donde falta y nunca sobrescribe una existente.
+  c('planilla', 'Pago de planilla', '🧾', '#5c7cfa', { fixed: true, keywords: ['planilla', 'pila', 'seguridad social', 'aportes', 'salud y pension', 'pension'] }),
   // Categorías extra para gastos no planeados (detectados en la pestaña "Gastos").
   c('transporte', 'Transporte', '🚕', '#fab005', { keywords: ['taxi', 'uber', 'didi', 'cabify', 'transporte', 'bus', 'transmilenio', 'gasolina', 'peaje', 'parqueadero'] }),
   c('restaurantes', 'Restaurantes y café', '☕', '#a61e4d', { keywords: ['cafe', 'cena', 'restaurante', 'pizza', 'hamburguesa', 'helado', 'postre', 'brunch', 'domicilio', 'rappi'] }),
@@ -69,6 +72,14 @@ export const DEFAULT_SETTINGS = Object.freeze({
   lastPushAt: null,            // hora del último envío de cambios al repo
   theme: 'auto',               // 'auto' | 'light' | 'dark'
 });
+
+// Ajustes propios de cada dispositivo: nunca viajan en la sincronización. Los secretos/estado del
+// sync, el repositorio configurado y el tema (cada pantalla puede preferir uno distinto).
+export const DEVICE_SETTINGS = Object.freeze(['syncRepo', 'syncToken', 'syncPath', 'lastSyncAt', 'lastPushAt', 'seeded', 'theme']);
+// Preferencias del usuario que se sincronizan entre dispositivos (last-write-wins por clave).
+export const SYNCED_SETTINGS = Object.freeze(Object.keys(DEFAULT_SETTINGS).filter((k) => !DEVICE_SETTINGS.includes(k)));
+// Marca para ajustes guardados por versiones anteriores (sin updatedAt): pierden ante cualquier edición fechada.
+export const EPOCH_ISO = '1970-01-01T00:00:00.000Z';
 
 export function nowISO() { return new Date().toISOString(); }
 
@@ -149,6 +160,10 @@ export function createWishItem(p = {}) {
     status: ['pending', 'bought', 'discarded'].includes(p.status) ? p.status : 'pending',
     link: p.link || '',
     notes: p.notes || '',
+    // Plan de ahorro mensual (opcional; deseos anteriores no lo traen = sin plan).
+    planMonthly: Math.abs(toInt(p.planMonthly)),                     // COP por mes, 0 = sin plan
+    planStartMonth: /^\d{4}-\d{2}$/.test(p.planStartMonth || '') ? p.planStartMonth : null,   // 'YYYY-MM'
+    planBaseSaved: Math.abs(toInt(p.planBaseSaved)),                 // lo ahorrado al crear el plan
     createdAt: p.createdAt || t,
     updatedAt: p.updatedAt || t,
     deleted: !!p.deleted,

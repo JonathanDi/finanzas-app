@@ -1,9 +1,10 @@
-// Vista Deseos: lista de cosas que quiero comprarme, ahorro por ítem y plan de compra.
+// Vista Deseos: lista de cosas que quiero comprarme, ahorro por ítem, plan de ahorro mensual por
+// deseo (calculadora) y abonos. Abonar solo aparta dinero (savedAmount): no crea movimientos.
 
 import * as store from '../store.js';
 import { createWishItem, validateWishItem } from '../model.js';
-import { wishlistPlan, averageMonthlyNet } from '../analytics.js';
-import { esc, money, moneyShort, monthLabel, pct } from '../format.js';
+import { wishlistPlan, averageMonthlyNet, wishPlan, wishPlansSummary } from '../analytics.js';
+import { esc, money, moneyShort, monthLabel, pct, addMonths, number, MONTHS_SHORT } from '../format.js';
 import {
   emptyState, meter, openSheet, closeSheet, sheetHeader, toast, confirmDialog,
   moneyInputHtml, bindMoneyInput, parseMoney,
@@ -11,6 +12,14 @@ import {
 
 const PRIORITY = { 1: 'Alta', 2: 'Media', 3: 'Baja' };
 const STATUS = { pending: 'Pendiente', bought: 'Comprado', discarded: 'Descartado' };
+const PLAN_ROUND = 10000;        // la cuota calculada desde "Meses" se redondea hacia arriba a 10.000
+const PLAN_TABLE_ROWS = 12;      // filas visibles del cronograma; el resto se resume
+const PLAN_START_OPTIONS = 24;   // meses ofrecidos como inicio del plan
+const MAX_PLAN_MONTHS = 600;
+
+/** 'YYYY-MM' → 'dic 2026' */
+const mShort = (m) => `${MONTHS_SHORT[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
+const TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>';
 
 /** Capacidad mensual: ahorro real promedio (3 meses) o, si no hay, el ahorro planeado. */
 function savingsCapacity(ctx) {
@@ -24,6 +33,7 @@ function savingsCapacity(ctx) {
 
 export function render(el, ctx) {
   const cap = savingsCapacity(ctx);
+  const plansMonthly = wishPlansSummary(ctx.wishlist, { month: ctx.thisMonth, today: ctx.today }).totalMonthly;
   const plan = wishlistPlan({ wishlist: ctx.wishlist, monthlySavingsCapacity: cap.value, availableNow: 0, fromMonth: ctx.thisMonth });
   const closed = ctx.wishlist.filter((w) => w.status !== 'pending').sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   const pendingTotal = plan.reduce((n, w) => n + w.remaining, 0);
@@ -39,15 +49,16 @@ export function render(el, ctx) {
       <div class="kv"><span>Te falta ahorrar</span><strong class="num">${esc(money(pendingTotal))}</strong></div>
       ${unpriced ? `<div class="kv"><span>Sin precio</span><span class="no-price">${unpriced} ${unpriced === 1 ? 'deseo' : 'deseos'}</span></div>` : ''}
       <div class="kv"><span>Capacidad de ahorro mensual</span><strong class="num">${cap.value > 0 ? esc(money(cap.value)) : '—'}</strong></div>
+      ${plansMonthly > 0 ? `<div class="kv"><span>Ahorro planeado para deseos (este mes)</span><strong class="num">${esc(money(plansMonthly))}</strong></div>` : ''}
       <p class="hint" style="margin-top:6px">${cap.source
     ? `Calculada con ${esc(cap.source)}.`
     : `Tu neto promedio es ${esc(money(cap.avg))}/mes: registra ingresos o define tu ingreso esperado en Presupuesto para estimar plazos.`}</p>
     </section>` : ''}
     ${plan.length
-    ? `<div class="wish-grid">${plan.map((w) => card(w)).join('')}</div>`
+    ? `<div class="wish-grid">${plan.map((w) => card(w, ctx)).join('')}</div>`
     : `<div class="card">${emptyState('🎁', 'Tu lista de deseos está vacía. Agrega lo que quieres comprarte y te diremos cuándo podrías hacerlo.')}</div>`}
     ${closed.length ? `<h2 class="section-title">Comprados y descartados</h2>
-      <div class="wish-grid">${closed.map((w) => card(w)).join('')}</div>` : ''}
+      <div class="wish-grid">${closed.map((w) => card(w, ctx)).join('')}</div>` : ''}
     </div>`;
 
   el.querySelector('[data-new]').addEventListener('click', () => editSheet(null));
@@ -56,12 +67,29 @@ export function render(el, ctx) {
     if (!btn) return;
     const item = ctx.wishlist.find((w) => w.id === btn.dataset.wish);
     if (!item) return;
-    if (btn.dataset.act === 'edit') editSheet(item);
-    else if (btn.dataset.act === 'bought') markBought(item, ctx);
-    else if (btn.dataset.act === 'reopen') {
+    const act = btn.dataset.act;
+    if (act === 'edit') editSheet(item);
+    else if (act === 'bought') markBought(item, ctx);
+    else if (act === 'plan') planSheet(item, ctx);
+    else if (act === 'deposit') depositSheet(item, ctx);
+    else if (act === 'delete') deleteWish(item);
+    else if (act === 'reopen') {
       await store.put('wishlist', { ...item, status: 'pending' });
     }
   });
+}
+
+async function deleteWish(w, { fromSheet = false } = {}) {
+  const ok = await confirmDialog({
+    title: `¿Eliminar "${w.name}"?`,
+    message: 'Se borra de tu lista de deseos (también en tus otros dispositivos al sincronizar).',
+    ok: 'Eliminar',
+    danger: true,
+  });
+  if (!ok) return;
+  await store.remove('wishlist', w.id);
+  if (fromSheet) closeSheet();
+  toast('Deseo eliminado', { actionLabel: 'Deshacer', onAction: () => store.put('wishlist', { ...w, deleted: false }) });
 }
 
 function planLine(w) {
@@ -72,31 +100,58 @@ function planLine(w) {
   return `<p class="plan-line">≈ ${w.monthsToAfford} ${w.monthsToAfford === 1 ? 'mes' : 'meses'}${w.etaMonth ? ` · podrías comprarlo en <strong>${esc(monthLabel(w.etaMonth))}</strong>` : ''}</p>`;
 }
 
-function card(w) {
+/** Resumen del plan de ahorro en la tarjeta: cuota, fecha de compra y avance real vs. esperado. */
+function planBlock(w, p) {
+  if (p.done) return '<p class="plan-line good">¡Ya lo tienes ahorrado!</p>';
+  const head = `<p class="plan-line">Ahorrando <strong>${esc(money(p.monthly))}/mes</strong> desde ${esc(mShort(p.startMonth))} → lo compras en <strong>${esc(mShort(p.etaMonth))}</strong></p>`;
+  if (!p.started) {
+    return `${head}<p class="plan-progress small muted">Empieza en ${esc(mShort(p.startMonth))} · llevas ${esc(money(w.savedAmount))}</p>`;
+  }
+  let cls = 'bad';
+  let note = `vas ${moneyShort(-p.diff)} atrasado`;
+  if (p.diff > 0) {
+    cls = 'good'; note = `vas ${moneyShort(p.diff)} adelantado`;
+  } else if (p.diff === 0) {
+    cls = 'good'; note = 'vas al día';
+  } else if (p.onTrack) {
+    cls = 'warn'; note = `te falta el abono de este mes (${moneyShort(-p.diff)})`;
+  }
+  return `${head}<p class="plan-progress small ${cls}">Llevas ${esc(money(w.savedAmount))} · deberías llevar ${esc(money(p.expectedSavedByNow))} <span class="plan-note">(${esc(note)})</span></p>`;
+}
+
+function card(w, ctx) {
   const done = w.status !== 'pending';
   const ratio = w.price ? w.savedAmount / w.price : 0;
   const safeLink = /^https?:\/\//i.test(w.link || '') ? w.link : '';
+  const p = wishPlan({ item: w, today: ctx.today });
+  const hasPlan = !done && w.price > 0 && p.active;
+  const id = esc(w.id);
   return `<article class="card wish-card ${done ? 'done' : ''}">
     <div class="wish-top">
       <div>
         <div class="wish-name">${esc(w.name)}</div>
         ${done ? `<span class="muted small">${esc(STATUS[w.status])}</span>` : ''}
       </div>
-      <span class="prio p${w.priority}">${esc(PRIORITY[w.priority] || 'Media')}</span>
+      <div class="wish-top-end">
+        <span class="prio p${w.priority}">${esc(PRIORITY[w.priority] || 'Media')}</span>
+        <button type="button" class="icon-btn wish-del" data-wish="${id}" data-act="delete" aria-label="Eliminar ${esc(w.name)}" title="Eliminar">${TRASH}</button>
+      </div>
     </div>
     ${w.price
     ? `<div class="wish-price num">${esc(money(w.price))}</div>
        ${done ? '' : `${meter(ratio, ratio >= 1 ? 'good' : 'ok', `Ahorrado ${pct(ratio)}`)}
        <div class="small muted">Ahorrado ${esc(moneyShort(w.savedAmount))} · ${esc(pct(Math.min(1, ratio)))}</div>`}`
-    : `<button type="button" class="btn small no-price" data-wish="${esc(w.id)}" data-act="edit">Ponle precio</button>`}
-    ${planLine(w)}
+    : `<button type="button" class="btn small no-price" data-wish="${id}" data-act="edit">Ponle precio</button>`}
+    ${hasPlan ? planBlock(w, p) : planLine(w)}
     ${w.targetDate ? `<div class="small muted">Meta: ${esc(w.targetDate)}</div>` : ''}
     ${w.notes ? `<p class="small">${esc(w.notes)}</p>` : ''}
     <div class="btn-row">
-      <button type="button" class="btn small" data-wish="${esc(w.id)}" data-act="edit">Editar</button>
+      <button type="button" class="btn small" data-wish="${id}" data-act="edit">Editar</button>
+      ${!done && w.price > 0 ? `<button type="button" class="btn small" data-wish="${id}" data-act="deposit">Abonar</button>
+      <button type="button" class="btn small" data-wish="${id}" data-act="plan">${hasPlan ? 'Plan de ahorro' : 'Crear plan'}</button>` : ''}
       ${done
-    ? `<button type="button" class="btn small ghost" data-wish="${esc(w.id)}" data-act="reopen">Volver a pendiente</button>`
-    : `<button type="button" class="btn small" data-wish="${esc(w.id)}" data-act="bought">Lo compré</button>`}
+    ? `<button type="button" class="btn small ghost" data-wish="${id}" data-act="reopen">Volver a pendiente</button>`
+    : `<button type="button" class="btn small" data-wish="${id}" data-act="bought">Lo compré</button>`}
       ${safeLink ? `<a class="btn small ghost" href="${esc(safeLink)}" target="_blank" rel="noopener noreferrer">Ver enlace ↗</a>` : ''}
     </div>
   </article>`;
@@ -156,6 +211,7 @@ function editSheet(item) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(form);
+    // ...w conserva el plan de ahorro (planMonthly/planStartMonth/planBaseSaved).
     const rec = createWishItem({
       ...w,
       name: f.get('name'),
@@ -173,11 +229,140 @@ function editSheet(item) {
     closeSheet();
     toast('Deseo guardado ✓');
   });
-  root.querySelector('[data-delete]')?.addEventListener('click', async () => {
-    if (!(await confirmDialog({ title: `¿Eliminar "${w.name}"?`, ok: 'Eliminar', danger: true }))) return;
-    await store.remove('wishlist', w.id);
-    closeSheet();
-    toast('Deseo eliminado', { actionLabel: 'Deshacer', onAction: () => store.put('wishlist', { ...w, deleted: false }) });
-  });
+  root.querySelector('[data-delete]')?.addEventListener('click', () => deleteWish(w, { fromSheet: true }));
   root.querySelector('input[name="name"]').focus();
+}
+
+/* ---------- Abonar (solo aparta dinero: no crea movimientos) ---------- */
+
+function depositSheet(item, ctx) {
+  const p = wishPlan({ item, today: ctx.today });
+  const remaining = Math.max(0, item.price - item.savedAmount);
+  const installment = Math.min(p.monthly, remaining);
+  const catchUp = p.active && p.diff < 0 ? Math.min(-p.diff, remaining) : 0;
+  const chips = [
+    p.active && !p.done && installment > 0 ? { label: `Cuota del plan · ${moneyShort(installment)}`, value: installment } : null,
+    catchUp > 0 && catchUp !== installment ? { label: `Ponerme al día · ${moneyShort(catchUp)}`, value: catchUp } : null,
+    remaining > 0 ? { label: `Lo que falta · ${moneyShort(remaining)}`, value: remaining } : null,
+  ].filter(Boolean);
+  const root = openSheet(`
+    ${sheetHeader(`Abonar a ${item.name}`)}
+    <form class="form-grid" novalidate>
+      <p class="muted small">Llevas ${esc(money(item.savedAmount))} de ${esc(money(item.price))}. Abonar solo aparta dinero para este deseo: no registra un gasto.</p>
+      <label class="field"><span>¿Cuánto apartas?</span>${moneyInputHtml({ name: 'amount' })}</label>
+      ${chips.length ? `<div class="chips">${chips.map((c) => `<button type="button" class="chip" data-amount="${c.value}">${esc(c.label)}</button>`).join('')}</div>` : ''}
+      <p class="errors" role="alert"></p>
+      <div class="btn-row end"><button type="submit" class="btn primary">Abonar</button></div>
+    </form>`);
+  const form = root.querySelector('form');
+  const input = form.elements.amount;
+  bindMoneyInput(input);
+  root.querySelectorAll('[data-amount]').forEach((b) => b.addEventListener('click', () => {
+    input.value = number(Number(b.dataset.amount));
+    input.focus();
+  }));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const amount = parseMoney(input.value);
+    if (!(amount > 0)) { root.querySelector('.errors').textContent = 'Escribe un monto mayor que 0.'; return; }
+    const cur = (await store.get('wishlist', item.id)) || item;
+    const saved = cur.savedAmount + amount;
+    await store.put('wishlist', createWishItem({ ...cur, savedAmount: saved }));
+    closeSheet();
+    toast(saved >= cur.price ? `¡Completaste ${cur.name}! Ya tienes ${money(saved)}` : `Abonaste ${money(amount)} a ${cur.name}`, {
+      actionLabel: 'Deshacer', onAction: () => store.put('wishlist', cur),
+    });
+  });
+  input.focus();
+}
+
+/* ---------- Plan de ahorro (calculadora) ---------- */
+
+function planSheet(item, ctx) {
+  const remaining = Math.max(0, item.price - item.savedAmount);
+  const current = wishPlan({ item, today: ctx.today });
+  // Guardar crea el plan desde ahora: arranca este mes o después, con lo ahorrado hoy como base.
+  const starts = Array.from({ length: PLAN_START_OPTIONS }, (_, i) => addMonths(ctx.thisMonth, i));
+  let start = current.active && current.startMonth >= ctx.thisMonth ? current.startMonth : ctx.thisMonth;
+  if (!starts.includes(start)) starts.push(start);
+  let monthly = current.active ? current.monthly : 0;
+  const monthsFor = (m) => (m > 0 && remaining > 0 ? Math.ceil(remaining / m) : '');
+
+  const root = openSheet(`
+    ${sheetHeader('Plan de ahorro')}
+    <form class="form-grid plan-form" novalidate>
+      <p class="muted small"><strong>${esc(item.name)}</strong> · precio ${esc(money(item.price))} · ahorrado ${esc(money(item.savedAmount))} ·
+        te falta <strong>${esc(money(remaining))}</strong></p>
+      <div class="form-grid cols-2">
+        <label class="field"><span>Ahorro mensual</span>${moneyInputHtml({ name: 'monthly', value: monthly })}</label>
+        <label class="field"><span>Meses</span><input class="input num" type="number" inputmode="numeric" min="1" max="${MAX_PLAN_MONTHS}" step="1" name="months" value="${monthsFor(monthly)}" placeholder="0"></label>
+      </div>
+      <label class="field"><span>Empieza en</span>
+        <select class="input" name="start">${starts.map((m) => `<option value="${m}" ${m === start ? 'selected' : ''}>${esc(monthLabel(m))}</option>`).join('')}</select></label>
+      ${current.active ? '<p class="hint">Al guardar, el plan se recalcula desde el mes de inicio con lo que llevas ahorrado hoy.</p>' : ''}
+      <div class="plan-result" aria-live="polite"></div>
+      <p class="errors" role="alert"></p>
+      <div class="btn-row end">
+        ${current.active ? '<button type="button" class="btn danger" data-remove-plan>Quitar plan</button>' : ''}
+        <button type="submit" class="btn primary">Guardar plan</button>
+      </div>
+    </form>`);
+
+  const form = root.querySelector('form');
+  const monthlyEl = form.elements.monthly;
+  const monthsEl = form.elements.months;
+  const result = root.querySelector('.plan-result');
+  const errorsEl = root.querySelector('.errors');
+  bindMoneyInput(monthlyEl);
+
+  const tooLong = () => remaining > 0 && monthly > 0 && Math.ceil(remaining / monthly) > MAX_PLAN_MONTHS;
+  const paint = () => {
+    errorsEl.textContent = '';
+    if (remaining === 0) { result.innerHTML = '<p class="plan-eta good">Ya tienes ahorrado el precio completo.</p>'; return; }
+    if (!(monthly > 0)) { result.innerHTML = '<p class="hint">Escribe cuánto puedes ahorrar al mes o en cuántos meses quieres comprarlo.</p>'; return; }
+    if (tooLong()) { result.innerHTML = '<p class="hint bad">Con ese ahorro tardarías más de 50 años: sube la cuota.</p>'; return; }
+    const draft = { ...item, planMonthly: monthly, planStartMonth: start, planBaseSaved: item.savedAmount };
+    const p = wishPlan({ item: draft, today: ctx.today });
+    const rows = p.schedule.slice(0, PLAN_TABLE_ROWS);
+    const rest = p.schedule.length - rows.length;
+    result.innerHTML = `
+      <p class="plan-eta">Lo compras en <strong>${esc(monthLabel(p.etaMonth))}</strong>
+        <span class="muted small">· ${p.monthsNeeded} ${p.monthsNeeded === 1 ? 'mes' : 'meses'}</span></p>
+      <div class="table-wrap"><table class="table plan-table">
+        <thead><tr><th>Mes</th><th class="r">Abono</th><th class="r">Acumulado</th></tr></thead>
+        <tbody>${rows.map((r) => `<tr><td>${esc(mShort(r.month))}</td><td class="r">${esc(money(r.amount))}</td><td class="r">${esc(money(r.cumulative))}</td></tr>`).join('')}</tbody>
+        ${rest > 0 ? `<tfoot><tr><td colspan="3" class="muted small">… y ${rest} ${rest === 1 ? 'mes' : 'meses'} más hasta ${esc(mShort(p.etaMonth))} (${esc(money(item.price))} en total).</td></tr></tfoot>` : ''}
+      </table></div>`;
+  };
+
+  monthlyEl.addEventListener('input', () => {
+    monthly = parseMoney(monthlyEl.value);
+    monthsEl.value = monthsFor(monthly);
+    paint();
+  });
+  monthsEl.addEventListener('input', () => {
+    const n = Math.min(MAX_PLAN_MONTHS, Math.round(Number(monthsEl.value) || 0));
+    monthly = n > 0 && remaining > 0 ? Math.ceil(remaining / n / PLAN_ROUND) * PLAN_ROUND : 0;
+    monthlyEl.value = monthly ? number(monthly) : '';
+    paint();
+  });
+  form.elements.start.addEventListener('change', () => { start = form.elements.start.value; paint(); });
+  paint();
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!(monthly > 0)) { errorsEl.textContent = 'Escribe el ahorro mensual (mayor que 0).'; return; }
+    if (tooLong()) { errorsEl.textContent = 'Con ese ahorro tardarías más de 50 años: sube la cuota.'; return; }
+    const cur = (await store.get('wishlist', item.id)) || item;
+    await store.put('wishlist', createWishItem({ ...cur, planMonthly: monthly, planStartMonth: start, planBaseSaved: cur.savedAmount }));
+    closeSheet();
+    toast('Plan de ahorro guardado ✓');
+  });
+  root.querySelector('[data-remove-plan]')?.addEventListener('click', async () => {
+    const cur = (await store.get('wishlist', item.id)) || item;
+    await store.put('wishlist', createWishItem({ ...cur, planMonthly: 0, planStartMonth: null, planBaseSaved: 0 }));
+    closeSheet();
+    toast('Plan quitado', { actionLabel: 'Deshacer', onAction: () => store.put('wishlist', cur) });
+  });
+  monthlyEl.focus();
 }

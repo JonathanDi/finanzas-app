@@ -15,10 +15,10 @@ Funciona en el celular (instalable como app) y en el PC (dashboard con más grá
 | Inicio | Libre por día, gastado vs. presupuesto, ritmo del mes, alertas, avance por categoría |
 | Movimientos | Lista por día, filtros, edición, exportar CSV |
 | Presupuesto | Presupuesto mensual por categoría, copiar del mes anterior |
-| Deseos | Lista de compras deseadas y en cuántos meses puedes pagarlas |
+| Deseos | Lista de compras deseadas, plan de ahorro mensual por deseo (calculadora), abonos y avance vs. plan |
 | Préstamos | Lo que te prestaron y lo que prestaste: saldo, cuotas, próximo pago, historial de pagos |
 | Análisis | Tendencia de 6 meses, categoría × mes, patrón semanal, gastos sin presupuesto |
-| Ajustes | Sincronización, metas, categorías, respaldo/importación |
+| Ajustes | Sincronización, metas, categorías, respaldo/importación (los cambios se guardan solos) |
 
 **Registro rápido:** botón **+** (o tecla **N** en el PC). Escribe `almuerzo 17000`, `taxi 35k` o
 `mercado 1,2m`: la app separa el monto y sugiere la categoría según tu historial.
@@ -26,7 +26,11 @@ Funciona en el celular (instalable como app) y en el PC (dashboard con más grá
 **Alertas:** categoría pasada de presupuesto, ritmo que la hará pasarse (con tope diario sugerido),
 proyección del mes, gasto sin presupuesto, gastos inusualmente grandes, picos frente al mes anterior,
 tasa de ahorro frente a tu meta, ingresos sin registrar, deseos que ya puedes comprar, cuotas de
-préstamos próximas o atrasadas y préstamos vencidos.
+préstamos próximas o atrasadas, préstamos vencidos y planes de ahorro de deseos atrasados.
+
+**Sincronizar:** el botón de la barra superior sincroniza al tocarlo y muestra el estado (un punto naranja
+indica cambios sin enviar). La app también sincroniza sola 1,5 s después de cada cambio y de inmediato al
+minimizarla. Las preferencias (ingreso esperado, metas…) viajan entre dispositivos; el tema y el token no.
 
 **Préstamos:** recibir un préstamo no cuenta como ingreso (ni prestar como gasto); solo los pagos se
 registran, como gasto en *Pago de préstamos* o ingreso en *Cobro de préstamos*, vinculados al préstamo.

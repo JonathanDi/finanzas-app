@@ -339,6 +339,106 @@ export function wishlistPlan({ wishlist, monthlySavingsCapacity, availableNow = 
     .sort((a, b) => (a.priority - b.priority) || (a.needsPrice - b.needsPrice) || (a.price - b.price));
 }
 
+// ───────────────────────── Plan de ahorro por deseo ─────────────────────────
+
+/** Índice absoluto de un mes 'YYYY-MM' (para restar meses). */
+const monthIndex = (m) => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7)) - 1;
+const MONTH_RE = /^\d{4}-\d{2}$/;
+
+/**
+ * Plan de ahorro mensual de un deseo: apartar `planMonthly` cada mes desde `planStartMonth` hasta
+ * completar el precio, partiendo de `planBaseSaved` (lo ahorrado cuando se creó el plan).
+ * El abono de cada mes cuenta dentro de ese mes: 2.200.000 a 300.000/mes desde dic 2026 = 8 meses
+ * (dic..jul) → etaMonth '2027-07'.
+ * @param {object} args
+ * @param {object} args.item WishItem (planMonthly/planStartMonth/planBaseSaved opcionales)
+ * @param {string} args.today 'YYYY-MM-DD'
+ * @returns {{active:boolean, monthly:number, startMonth:string|null, remaining:number,
+ *   monthsNeeded:number|null, etaMonth:string|null, expectedSavedByNow:number|null,
+ *   onTrack:boolean|null, diff:number|null, done:boolean, started:boolean,
+ *   schedule:{month:string, amount:number, cumulative:number}[]}}
+ *   - remaining: precio − ahorrado hoy (≥ 0).
+ *   - monthsNeeded: meses del plan (0 si ya está cubierto); null sin plan.
+ *   - expectedSavedByNow: lo que el plan dice que debería llevarse al cierre de este mes.
+ *   - onTrack: a lo sumo una cuota por debajo de lo esperado (la de este mes puede faltar).
+ *   - diff: ahorrado − esperado (positivo = adelantado).
+ *   - schedule: abono y acumulado (incluye la base) por mes del plan.
+ */
+export function wishPlan({ item, today }) {
+  const thisMonth = monthKey(today);
+  const price = Math.max(0, Number(item?.price) || 0);
+  const saved = Math.max(0, Number(item?.savedAmount) || 0);
+  const monthly = Math.max(0, Math.round(Number(item?.planMonthly) || 0));
+  const remaining = Math.max(0, price - saved);
+  if (!(monthly > 0) || !(price > 0)) {
+    return {
+      active: false, monthly: 0, startMonth: null, remaining, monthsNeeded: null, etaMonth: null,
+      expectedSavedByNow: null, onTrack: null, diff: null, done: price > 0 && remaining === 0, started: false, schedule: [],
+    };
+  }
+  const startMonth = MONTH_RE.test(item.planStartMonth || '') ? item.planStartMonth : thisMonth;
+  const started = thisMonth >= startMonth;
+  if (remaining === 0) {
+    return {
+      active: true, monthly, startMonth, remaining, monthsNeeded: 0, etaMonth: thisMonth,
+      expectedSavedByNow: price, onTrack: true, diff: saved - price, done: true, started, schedule: [],
+    };
+  }
+  const base = Math.min(price, Math.max(0, Number(item.planBaseSaved) || 0));
+  const monthsNeeded = Math.max(1, Math.ceil((price - base) / monthly));
+  const schedule = [];
+  for (let i = 0, prev = base; i < monthsNeeded; i++) {
+    const cumulative = Math.min(price, base + monthly * (i + 1));
+    schedule.push({ month: addMonths(startMonth, i), amount: cumulative - prev, cumulative });
+    prev = cumulative;
+  }
+  const elapsed = Math.max(0, Math.min(monthsNeeded, monthIndex(thisMonth) - monthIndex(startMonth) + 1));
+  const expectedSavedByNow = elapsed ? schedule[elapsed - 1].cumulative : base;
+  return {
+    active: true,
+    monthly,
+    startMonth,
+    remaining,
+    monthsNeeded,
+    etaMonth: schedule[schedule.length - 1].month,
+    expectedSavedByNow,
+    onTrack: saved >= expectedSavedByNow - monthly,
+    diff: saved - expectedSavedByNow,
+    done: false,
+    started,
+    schedule,
+  };
+}
+
+/**
+ * Total mensual apartado para planes de deseos (pendientes, no borrados, con plan y sin completar).
+ * @param {object[]} wishlist
+ * @param {object} [opts]
+ * @param {string} [opts.month] 'YYYY-MM': cuenta el abono que corresponde a ese mes (0 antes del
+ *   inicio; la última cuota puede ser menor; pasado el plan, lo que falte hasta una cuota).
+ *   Sin mes: suma planMonthly.
+ * @param {string} [opts.today] 'YYYY-MM-DD' (inicio por defecto de planes sin planStartMonth)
+ * @returns {{totalMonthly:number, count:number}}
+ */
+export function wishPlansSummary(wishlist, { month, today } = {}) {
+  const ref = today || (month ? `${month}-01` : '1970-01-01');
+  let totalMonthly = 0;
+  let count = 0;
+  for (const w of live(wishlist)) {
+    if (w.status !== 'pending') continue;
+    const p = wishPlan({ item: w, today: ref });
+    if (!p.active || p.done) continue;
+    let amount = p.monthly;
+    if (month) {
+      if (month < p.startMonth) amount = 0;
+      else if (month > p.etaMonth) amount = Math.min(p.monthly, p.remaining);
+      else amount = p.schedule.find((r) => r.month === month)?.amount || 0;
+    }
+    if (amount > 0) { totalMonthly += amount; count++; }
+  }
+  return { totalMonthly, count };
+}
+
 // ───────────────────────── Préstamos ─────────────────────────
 
 const pad2 = (n) => String(n).padStart(2, '0');

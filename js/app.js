@@ -118,12 +118,21 @@ function render() {
     if (a.dataset.route === path) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
-  document.getElementById('topbar-month').textContent = monthLabel(state.month);
+  const monthEl = document.getElementById('topbar-month');
+  monthEl.textContent = monthLabel(state.month);
+  monthEl.dataset.short = monthLabel(state.month, true);   // celular: deja espacio al botón de sincronizar
   document.title = `${TITLES[path]} · Finanzas`;
   if (routeChanged) {
     state.lastPath = path;
     window.scrollTo(0, 0);
   }
+}
+
+/** ¿Hay un campo de texto de la vista enfocado? */
+function isEditingView() {
+  const el = document.activeElement;
+  return Boolean(el && viewEl.contains(el)
+    && el.matches('input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="file"]), textarea'));
 }
 
 function setMonth(month) {
@@ -146,23 +155,43 @@ function applyTheme(theme) {
 
 /* ---------- Estado de sincronización ---------- */
 
-const SYNC_LABEL = { off: 'Local', idle: 'Sincronizado', syncing: 'Sincronizando…', error: 'Error de sync' };
+const hhmm = (iso) => new Date(iso).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit', hour12: false });
+
+/** Texto del botón de sincronización: [texto visible, texto corto (celular)]. */
+function syncLabel(s) {
+  if (s.state === 'off') return ['Local', 'Local'];
+  if (s.state === 'syncing') return ['Sincronizando…', 'Sincronizando…'];
+  if (s.state === 'error') return ['⚠ Error', '⚠ Error'];
+  if (s.pending || !s.lastSyncAt) return ['Sincronizar', 'Sincronizar'];
+  return [`✓ Sincronizado ${hhmm(s.lastSyncAt)}`, `✓ ${hhmm(s.lastSyncAt)}`];
+}
 
 function bindSyncStatus() {
   const btn = document.getElementById('sync-status');
+  let current = sync.getStatus();
   sync.onStatus((s) => {
+    current = s;
+    const [label, short] = syncLabel(s);
     btn.dataset.state = s.state;
-    btn.querySelector('.sync-label').textContent = SYNC_LABEL[s.state] || 'Local';
+    btn.dataset.pending = String(Boolean(s.pending) && s.state !== 'off');
+    btn.querySelector('.sync-label').textContent = label;
+    btn.querySelector('.sync-label').dataset.short = short;
+    btn.setAttribute('aria-busy', String(s.state === 'syncing'));
     const last = s.lastSyncAt ? `Última sincronización: ${new Date(s.lastSyncAt).toLocaleString('es-CO')}` : 'Sin sincronizar';
-    btn.title = s.state === 'error' ? `${s.error} · ${last}` : last;
+    const pend = s.pending && s.state !== 'off' ? ' · Hay cambios sin sincronizar' : '';
+    btn.title = s.state === 'off' ? 'Sincronización no configurada: toca para configurarla'
+      : s.state === 'error' ? `${s.error} · ${last}` : `${last}${pend}`;
+    btn.setAttribute('aria-label', `${label}${pend}`);
   });
   btn.addEventListener('click', async () => {
     if (!(await sync.isConfigured())) { location.hash = '#/ajustes?s=sync'; return; }
+    if (current.state === 'error' && current.error) toast(current.error, { duration: 8000 });
     try {
+      sync.startAutoSync();
       const r = await sync.syncNow();
-      toast(`Sincronizado · ${r.pushed} enviados, ${r.pulled} recibidos`);
+      toast(`Sincronizado: ${r.pushed} enviados, ${r.pulled} recibidos`);
     } catch (err) {
-      toast(err.message);
+      toast(err.message, { duration: 8000 });
     }
   });
 }
@@ -193,12 +222,35 @@ function bindGlobalEvents() {
     quickAdd();
   });
 
+  // Con un campo de texto de la vista enfocado (p. ej. un presupuesto que se guarda mientras se
+  // escribe) no se redibuja: en el celular reemplazar el campo cierra el teclado. Los datos se
+  // recargan igual y la vista se redibuja al salir del campo.
   let pending = null;
+  let renderDeferred = false;
   store.subscribe((evt) => {
     if (evt.store === 'meta' && QUIET_SETTINGS.has(evt.key)) return;
     clearTimeout(pending);
-    pending = setTimeout(async () => { await loadData(); render(); }, 60);
+    pending = setTimeout(async () => {
+      await loadData();
+      if (isEditingView()) { renderDeferred = true; return; }
+      render();
+    }, 60);
   });
+  const flushDeferred = () => {
+    if (!renderDeferred || isEditingView()) return;
+    renderDeferred = false;
+    render();
+  };
+  // Si se sale del campo tocando un botón, se redibuja después del clic (no antes: se perdería).
+  let pointerDown = false;
+  document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+  const pointerEnd = () => { pointerDown = false; if (renderDeferred) setTimeout(flushDeferred, 0); };
+  document.addEventListener('pointerup', pointerEnd, true);
+  document.addEventListener('pointercancel', pointerEnd, true);
+  viewEl.addEventListener('focusout', () => {
+    if (renderDeferred && !pointerDown) setTimeout(flushDeferred, 0);
+  });
+  window.addEventListener('hashchange', () => { renderDeferred = false; });
 
   desktopMq.addEventListener('change', render);
   darkMq.addEventListener('change', render);
@@ -210,6 +262,9 @@ function registerServiceWorker() {
 }
 
 async function start() {
+  // Pide almacenamiento persistente para que iOS/Chrome no borren IndexedDB por falta de espacio o
+  // inactividad. Si el navegador lo niega o no lo soporta, la app funciona igual.
+  try { navigator.storage?.persist?.()?.catch?.(() => {}); } catch { /* sin soporte */ }
   try {
     await store.ensureSeeded();
   } catch (err) {
