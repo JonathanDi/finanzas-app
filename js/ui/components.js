@@ -1,0 +1,188 @@
+// Piezas de UI reutilizables: hojas (dialog), confirmación, toasts, inputs de dinero, descargas.
+
+import { esc, money, number, monthLabel, dateLabel, pct } from '../format.js';
+import { TX } from '../model.js';
+
+/* ---------- Dinero ---------- */
+
+/** Texto con separadores → entero (solo dígitos). */
+export function parseMoney(text) {
+  const digits = String(text ?? '').replace(/\D/g, '');
+  return digits ? Number(digits) : 0;
+}
+
+/** Formatea en vivo un <input> de dinero conservando la posición del cursor. */
+export function bindMoneyInput(input) {
+  input.addEventListener('input', () => {
+    const before = input.value;
+    const caret = input.selectionStart ?? before.length;
+    const digitsLeft = before.slice(0, caret).replace(/\D/g, '').length;
+    const n = parseMoney(before);
+    input.value = n ? number(n) : '';
+    let pos = 0;
+    for (let seen = 0; pos < input.value.length && seen < digitsLeft; pos++) {
+      if (/\d/.test(input.value[pos])) seen++;
+    }
+    try { input.setSelectionRange(pos, pos); } catch { /* input no enfocado */ }
+  });
+}
+
+export function moneyInputHtml({ name, value = 0, label, attrs = '' }) {
+  return `<input class="input money-input" name="${esc(name)}" type="text" inputmode="numeric" autocomplete="off"
+    ${label ? `aria-label="${esc(label)}"` : ''} value="${value ? number(value) : ''}" placeholder="0" ${attrs}>`;
+}
+
+/* ---------- Hojas modales ---------- */
+
+const sheetEl = () => document.getElementById('sheet');
+
+/** Abre la hoja con el HTML dado; devuelve el contenedor interno. onClose se llama al cerrar. */
+export function openSheet(html, { onClose } = {}) {
+  const dlg = sheetEl();
+  dlg.innerHTML = `<div class="sheet-grip" aria-hidden="true"></div><div class="sheet-inner">${html}</div>`;
+  // El evento close es asíncrono: si ya se reabrió con otro contenido, no hay nada que limpiar.
+  dlg.onclose = () => { if (dlg.open) return; dlg.innerHTML = ''; onClose?.(); };
+  dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };   // clic en el fondo
+  const inner = dlg.querySelector('.sheet-inner');
+  inner.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) dlg.close(); });
+  if (!dlg.open) dlg.showModal();
+  return inner;
+}
+
+export function closeSheet() {
+  const dlg = sheetEl();
+  if (dlg.open) dlg.close();
+}
+
+export const sheetHeader = (title) => `
+  <div class="sheet-head">
+    <h2 id="sheet-title">${esc(title)}</h2>
+    <button type="button" class="icon-btn" data-close aria-label="Cerrar">✕</button>
+  </div>`;
+
+/** Confirmación accesible. Resuelve true/false. */
+export function confirmDialog({ title, message = '', ok = 'Aceptar', cancel = 'Cancelar', danger = false }) {
+  const dlg = document.getElementById('confirm');
+  dlg.innerHTML = `<div class="sheet-inner">
+      <h2 id="confirm-title">${esc(title)}</h2>
+      ${message ? `<p class="muted">${esc(message)}</p>` : ''}
+      <div class="btn-row end">
+        <button type="button" class="btn ghost" value="no">${esc(cancel)}</button>
+        <button type="button" class="btn ${danger ? 'danger' : 'primary'}" value="yes">${esc(ok)}</button>
+      </div></div>`;
+  return new Promise((resolve) => {
+    let result = false;
+    dlg.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { result = b.value === 'yes'; dlg.close(); }));
+    dlg.onclose = () => resolve(result);
+    dlg.showModal();
+    dlg.querySelector('button[value="yes"]').focus();
+  });
+}
+
+/* ---------- Toasts ---------- */
+
+export function toast(message, { actionLabel, onAction, duration = 5000 } = {}) {
+  // Con una hoja modal abierta, el resto de la página queda inerte: el toast va dentro de ella.
+  const dlg = [...document.querySelectorAll('dialog[open]')].pop();
+  let host = document.getElementById('toasts');
+  if (dlg) {
+    host = dlg.querySelector(':scope > .toasts');
+    if (!host) {
+      host = Object.assign(document.createElement('div'), { className: 'toasts' });
+      host.setAttribute('role', 'status');
+      dlg.appendChild(host);
+    }
+  }
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.innerHTML = `<span>${esc(message)}</span>${actionLabel ? `<button type="button">${esc(actionLabel)}</button>` : ''}`;
+  const dismiss = () => el.remove();
+  if (actionLabel) el.querySelector('button').addEventListener('click', () => { dismiss(); onAction?.(); });
+  host.appendChild(el);
+  setTimeout(dismiss, duration);
+}
+
+/* ---------- Fragmentos ---------- */
+
+export function monthNav(month, maxMonth) {
+  return `<div class="month-nav" role="group" aria-label="Mes">
+    <button type="button" data-month-step="-1" aria-label="Mes anterior">‹</button>
+    <span class="label" aria-live="polite">${esc(monthLabel(month))}</span>
+    <button type="button" data-month-step="1" aria-label="Mes siguiente" ${month >= maxMonth ? 'disabled' : ''}>›</button>
+  </div>`;
+}
+
+export function emptyState(icon, text, extra = '') {
+  return `<div class="empty"><span class="big" aria-hidden="true">${icon}</span><p>${esc(text)}</p>${extra}</div>`;
+}
+
+export const STATUS_LABEL = { ok: 'En rango', warn: 'Cerca del límite', over: 'Excedido', unbudgeted: 'Sin presupuesto' };
+
+/** Barra de progreso; ratio puede superar 1 (se recorta visualmente). */
+export function meter(ratio, cls = 'ok', label = '') {
+  const w = Math.max(0, Math.min(1, ratio || 0)) * 100;
+  return `<div class="meter ${cls}" role="img" aria-label="${esc(label || pct(ratio))}"><span style="width:${w.toFixed(1)}%"></span></div>`;
+}
+
+export function statusTag(status, pctRatio) {
+  if (status === 'over') return `<span class="status-tag over">▲ ${esc(pct(pctRatio))}</span>`;
+  if (status === 'warn') return `<span class="status-tag warn">● ${esc(pct(pctRatio))}</span>`;
+  if (status === 'unbudgeted') return '<span class="status-tag">sin presupuesto</span>';
+  return '';
+}
+
+export function catIcon(cat) {
+  const color = cat?.color || '#adb5bd';
+  return `<span class="cat-icon" style="background:color-mix(in srgb, ${esc(color)} 18%, transparent)" aria-hidden="true">${esc(cat?.icon || '🏷️')}</span>`;
+}
+
+/** Fila de movimiento (botón para editar). */
+export function txItem(tx, cat, { showDate = false } = {}) {
+  const sign = tx.type === TX.INCOME ? '+' : '−';
+  const meta = [cat?.name || 'Sin categoría', showDate ? dateLabel(tx.date) : ''].filter(Boolean).join(' · ');
+  return `<li><button type="button" class="tx-item" data-edit-tx="${esc(tx.id)}">
+    ${catIcon(cat)}
+    <span class="tx-desc">${esc(tx.description || cat?.name || 'Movimiento')}</span>
+    <span class="tx-amt ${tx.type === TX.INCOME ? 'income' : ''}">${sign}${esc(money(tx.amount))}</span>
+    <span class="tx-meta">${esc(meta)}</span>
+  </button></li>`;
+}
+
+/* ---------- Archivos ---------- */
+
+export function download(filename, content, mime = 'text/plain') {
+  const blob = content instanceof Blob ? content : new Blob([content], { type: `${mime};charset=utf-8` });
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement('a'), { href: url, download: filename });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const csvCell = (v) => {
+  const s = String(v ?? '');
+  return /[;"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+/** CSV separado por ';' (Excel en español) con BOM para que abra bien las tildes. */
+export function transactionsCsv(transactions, catMap) {
+  const head = ['fecha', 'tipo', 'categoria', 'descripcion', 'monto'];
+  const rows = [...transactions]
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map((t) => [t.date, t.type === TX.INCOME ? 'ingreso' : 'gasto', catMap.get(t.categoryId)?.name || t.categoryId, t.description, t.amount]);
+  return '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(';')).join('\r\n');
+}
+
+/* ---------- Preferencias locales (pueden fallar en modo privado) ---------- */
+
+export function readLocal(key, fallback) {
+  try {
+    const v = localStorage.getItem(key);
+    return v == null ? fallback : JSON.parse(v);
+  } catch { return fallback; }
+}
+
+export function writeLocal(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* sin almacenamiento */ }
+}

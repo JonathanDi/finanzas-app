@@ -1,0 +1,70 @@
+// Utilidades de formato compartidas (es-CO, COP).
+
+const LOCALE = 'es-CO';
+const cop = new Intl.NumberFormat(LOCALE, { style: 'currency', currency: 'COP', maximumFractionDigits: 0 });
+const num = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 0 });
+
+export const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+export const MONTHS_SHORT = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+export const WEEKDAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+
+/** $ 1.234.567 */
+export function money(n) { return cop.format(Math.round(n || 0)).replace(/ /g, ' '); }
+
+/** Compacto para gráficas y tarjetas: $1,2 M · $350 mil · $17 mil */
+export function moneyShort(n) {
+  const v = Math.round(n || 0);
+  const a = Math.abs(v);
+  const sign = v < 0 ? '-' : '';
+  if (a >= 1_000_000) return `${sign}$${(a / 1_000_000).toLocaleString(LOCALE, { maximumFractionDigits: 1 })} M`;
+  if (a >= 1_000) return `${sign}$${Math.round(a / 1_000).toLocaleString(LOCALE)} mil`;
+  return `${sign}$${a}`;
+}
+
+export function number(n) { return num.format(Math.round(n || 0)); }
+
+/** 0.873 → "87 %" */
+export function pct(ratio, digits = 0) {
+  if (ratio == null || !Number.isFinite(ratio)) return '—';
+  return `${(ratio * 100).toFixed(digits)} %`;
+}
+
+/** 'YYYY-MM' → 'noviembre 2026' */
+export function monthLabel(month, short = false) {
+  const [y, m] = month.split('-').map(Number);
+  return `${(short ? MONTHS_SHORT : MONTHS)[m - 1]} ${short ? String(y).slice(2) : y}`;
+}
+
+/** 'YYYY-MM-DD' → 'sáb 22 nov' */
+export function dateLabel(dateStr) {
+  const d = parseDate(dateStr);
+  return `${WEEKDAYS[d.getDay()].toLowerCase()} ${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}`;
+}
+
+/** 'YYYY-MM-DD' → Date local (sin desfase UTC) */
+export function parseDate(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+export function daysInMonth(month) {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(y, m, 0).getDate();
+}
+
+/** Suma n meses a 'YYYY-MM' */
+export function addMonths(month, n) {
+  const [y, m] = month.split('-').map(Number);
+  const d = new Date(y, m - 1 + n, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/** Lista de meses terminando en endMonth (inclusive), en orden cronológico */
+export function monthRange(endMonth, count) {
+  return Array.from({ length: count }, (_, i) => addMonths(endMonth, i - count + 1));
+}
+
+/** Escapa texto para insertar en innerHTML */
+export function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}

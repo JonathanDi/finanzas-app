@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pruebas · Finanzas</title>
+  <style>
+    :root { color-scheme: light dark; --pass: #2f9e44; --fail: #e03131; }
+    body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; padding: 16px; max-width: 900px; }
+    h1 { font-size: 1.3rem; }
+    ul { list-style: none; padding: 0; }
+    li { padding: 4px 8px; border-left: 3px solid; margin: 4px 0; word-break: break-word; }
+    .pass { color: var(--pass); border-color: var(--pass); }
+    .fail { color: var(--fail); border-color: var(--fail); }
+  </style>
+</head>
+<body>
+  <h1>Pruebas de funciones puras</h1>
+  <p>Sirve la raíz del proyecto (<code>python -m http.server</code>) y abre <code>/tests/tests.html</code>.</p>
+  <div id="results">Ejecutando…</div>
+  <script type="module" src="./run-tests.js"></script>
+</body>
+</html>
