@@ -2,7 +2,7 @@
 // Contrato: ver "store.js" en ARCHITECTURE.md.
 //
 // Eventos de subscribe(fn): fn({store, op, source, key?})
-//   store:  'transactions' | 'categories' | 'budgets' | 'wishlist' | 'meta'
+//   store:  'transactions' | 'categories' | 'budgets' | 'wishlist' | 'loans' | 'meta'
 //   op:     'put' | 'remove' | 'bulkPut' | 'setting' | 'import' | 'seed'
 //   source: 'local'  → cambio hecho en esta pestaña
 //           'sync'   → cambio aplicado por sync.js al recibir datos del servidor
@@ -11,13 +11,16 @@
 
 import {
   STORE_NAMES, SYNCED_STORES, DEFAULT_CATEGORIES, DEFAULT_SETTINGS,
-  createTransaction, createCategory, createBudget, createWishItem, nowISO,
+  createTransaction, createCategory, createBudget, createWishItem, createLoan, nowISO,
 } from './model.js';
 
 export const STORES = STORE_NAMES;
 
 const DB_NAME = 'finanzas';
-const DB_VERSION = 1;
+// Historial de versiones (onupgradeneeded solo crea lo que falta: nunca borra datos existentes):
+//   1 → transactions, categories, budgets, wishlist, meta
+//   2 → + loans
+const DB_VERSION = 2;
 
 // Marca de tiempo fija para las categorías por defecto: así un dispositivo nuevo nunca
 // "gana" (LWW) sobre una categoría que el usuario ya editó en otro dispositivo.
@@ -32,6 +35,7 @@ const FACTORIES = {
   categories: createCategory,
   budgets: createBudget,
   wishlist: createWishItem,
+  loans: createLoan,
 };
 
 // ───────────────────────── IndexedDB básico ─────────────────────────
@@ -43,6 +47,8 @@ export function openDB() {
   dbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
+      // Sirve para crear desde cero y para migrar (p. ej. v1 → v2 agrega 'loans'): los stores
+      // existentes y sus datos se conservan tal cual.
       const db = req.result;
       for (const name of SYNCED_STORES) {
         if (db.objectStoreNames.contains(name)) continue;
@@ -50,6 +56,7 @@ export function openDB() {
         os.createIndex('updatedAt', 'updatedAt');
         if (name === 'transactions') os.createIndex('date', 'date');
         if (name === 'budgets') os.createIndex('month', 'month');
+        if (name === 'loans') os.createIndex('status', 'status');
       }
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
     };
@@ -218,7 +225,8 @@ export async function exportAll() {
 
 /**
  * Acepta respaldos de exportAll() y el seed generado desde el Excel (private/seed.json)
- * ({app, version, transactions, budgets, wishlist}; categories y settings opcionales).
+ * ({app, version, transactions, budgets, wishlist}; categories, loans y settings opcionales:
+ * respaldos anteriores a los préstamos no traen 'loans' y no los tocan).
  * mode 'merge':   combina con lo existente; gana la versión más reciente (updatedAt).
  * mode 'replace': lo importado pasa a ser la verdad: se escribe con updatedAt = ahora y lo
  *                 que no venga en el archivo se borra (tombstone, para que se propague al sync).

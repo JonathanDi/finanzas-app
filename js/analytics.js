@@ -1,7 +1,7 @@
 // Cálculos puros de analítica. Sin DOM ni reloj: la fecha de hoy se inyecta como 'YYYY-MM-DD'.
 // Ver contrato en ARCHITECTURE.md.
 
-import { TX, monthKey } from './model.js';
+import { TX, LOAN, LOAN_CATEGORY, monthKey } from './model.js';
 import { WEEKDAYS, daysInMonth, addMonths, monthRange, parseDate } from './format.js';
 
 const DEFAULT_WARN_PCT = 0.8;
@@ -74,12 +74,14 @@ function monthTiming(month, today) {
  * @param {string} args.month 'YYYY-MM'
  * @param {string} args.today 'YYYY-MM-DD'
  * @param {number} [args.warnPct=0.8] fracción consumida a partir de la cual una categoría queda en 'warn'
- * @returns {object} ver contrato en ARCHITECTURE.md; además `daysRemaining` (incluye hoy) y
- *   `pendingFixed` (presupuesto de categorías fijas aún no pagado) y `freeDailyAllowance`
- *   (disponible por día después de reservar `pendingFixed`). Categorías sin presupuesto se
- *   proyectan como lo ya gastado (compras puntuales).
+ * @param {object[]} [args.loans] préstamos; en el mes en curso sus cuotas pendientes se reservan
+ * @returns {object} ver contrato en ARCHITECTURE.md; además `daysRemaining` (incluye hoy),
+ *   `pendingFixed` (presupuesto de categorías fijas aún no pagado), `pendingLoanPayments`
+ *   (cuotas de préstamos recibidos aún por pagar este mes) y `freeDailyAllowance` (disponible
+ *   por día después de reservar ambos). Categorías sin presupuesto se proyectan como lo ya
+ *   gastado (compras puntuales).
  */
-export function monthSummary({ transactions, budgets, categories, month, today, warnPct = DEFAULT_WARN_PCT }) {
+export function monthSummary({ transactions, budgets, categories, month, today, warnPct = DEFAULT_WARN_PCT, loans }) {
   const txs = live(transactions).filter((tx) => inMonth(tx, month));
   const expenses = txs.filter(isExpense);
   const income = sum(txs.filter(isIncome), (tx) => tx.amount);
@@ -137,6 +139,17 @@ export function monthSummary({ transactions, budgets, categories, month, today, 
   const remainingBudget = budgetTotal - expense;
   const pendingFixed = sum(byCategory.filter((c) => c.fixed), (c) => Math.max(0, c.budget - c.spent));
 
+  // Cuotas de préstamos recibidos aún por pagar este mes. Si el usuario ya reservó esas cuotas
+  // como presupuesto fijo de 'pago-prestamo', esa parte ya está en pendingFixed: no se cuenta dos veces.
+  let pendingLoanPayments = 0;
+  if (isCurrentMonth && Array.isArray(loans) && loans.length) {
+    const due = sum(loanStatus({ loans, transactions, today }).filter((l) => l.direction === LOAN.RECEIVED),
+      (l) => l.installmentPendingThisMonth);
+    const loanCat = byCategory.find((c) => c.categoryId === LOAN_CATEGORY[LOAN.RECEIVED] && c.fixed);
+    const alreadyReserved = loanCat ? Math.max(0, loanCat.budget - loanCat.spent) : 0;
+    pendingLoanPayments = Math.max(0, due - alreadyReserved);
+  }
+
   return {
     month,
     income,
@@ -155,8 +168,10 @@ export function monthSummary({ transactions, budgets, categories, month, today, 
     remainingBudget,
     dailyAllowance: daysRemaining > 0 ? Math.max(0, remainingBudget) / daysRemaining : 0,
     pendingFixed,
-    // Lo que de verdad se puede gastar por día tras reservar los fijos aún sin pagar.
-    freeDailyAllowance: daysRemaining > 0 ? Math.max(0, remainingBudget - pendingFixed) / daysRemaining : 0,
+    pendingLoanPayments,
+    // Lo que de verdad se puede gastar por día tras reservar los fijos y las cuotas aún sin pagar.
+    freeDailyAllowance: daysRemaining > 0
+      ? Math.max(0, remainingBudget - pendingFixed - pendingLoanPayments) / daysRemaining : 0,
     byCategory,
     unbudgetedSpent: sum(byCategory.filter((c) => c.status === 'unbudgeted'), (c) => c.spent),
     topExpenses: [...expenses]
@@ -322,4 +337,118 @@ export function wishlistPlan({ wishlist, monthlySavingsCapacity, availableNow = 
       };
     })
     .sort((a, b) => (a.priority - b.priority) || (a.needsPrice - b.needsPrice) || (a.price - b.price));
+}
+
+// ───────────────────────── Préstamos ─────────────────────────
+
+const pad2 = (n) => String(n).padStart(2, '0');
+/** Fecha del día `day` en `month`, recortado al largo del mes (31 → 30 en noviembre). */
+const dayInMonth = (month, day) => `${month}-${pad2(Math.min(day, daysInMonth(month)))}`;
+/** Días de `from` a `to` ('YYYY-MM-DD'), negativo si `to` es anterior. */
+function daysBetween(from, to) {
+  const utc = (d) => Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1, Number(d.slice(8, 10)));
+  return Math.round((utc(to) - utc(from)) / 86400000);
+}
+
+/**
+ * Estado de cada préstamo (no borrado) a partir de sus pagos (transacciones con `loanId`).
+ * Recibir/prestar el dinero no es un movimiento; solo los pagos lo son (ver model.js).
+ * @param {object} args
+ * @param {object[]} args.loans
+ * @param {object[]} args.transactions
+ * @param {string} args.today 'YYYY-MM-DD'
+ * @returns {object[]} `{...loan, paid, balance, progress, paymentsCount, lastPaymentDate, payments,
+ *   nextDueDate, daysToDue, overdue, paidThisMonth, installmentPendingThisMonth, estimatedPaymentsLeft}`
+ *   - nextDueDate: próxima cuota (día de pago recortado al mes) en o después de hoy; si la cuota de
+ *     este mes ya está cubierta, la del mes siguiente; si está pendiente y su día ya pasó, esa
+ *     fecha (daysToDue < 0 = cuota atrasada). Sin día de pago: la fecha límite. Nunca después de
+ *     la fecha límite. null si está saldado o marcado como pagado.
+ *   - installmentPendingThisMonth: lo que falta de la cuota de este mes (recortado al saldo); 0 si
+ *     el préstamo empezó después del día de pago de este mes.
+ */
+export function loanStatus({ loans, transactions, today }) {
+  const month = monthKey(today);
+  const byLoan = new Map();
+  for (const tx of live(transactions)) {
+    if (!tx.loanId) continue;
+    if (!byLoan.has(tx.loanId)) byLoan.set(tx.loanId, []);
+    byLoan.get(tx.loanId).push(tx);
+  }
+
+  return live(loans).map((loan) => {
+    const payments = (byLoan.get(loan.id) || [])
+      .sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    const total = Number(loan.totalToPay) || Number(loan.principal) || 0;
+    const paid = sum(payments, (tx) => tx.amount);
+    const balance = Math.max(0, total - paid);
+    const closed = balance === 0 || loan.status === 'paid';
+    const installment = Number(loan.installmentAmount) || 0;
+    const day = Number(loan.paymentDay) || null;
+    const paidThisMonth = sum(payments.filter((tx) => inMonth(tx, month)), (tx) => tx.amount);
+
+    // La primera cuota cae en el primer día de pago posterior al desembolso.
+    const dueThisMonth = day && dayInMonth(month, day) > loan.date ? dayInMonth(month, day) : null;
+    const installmentPendingThisMonth = !closed && installment > 0 && dueThisMonth && paidThisMonth < installment
+      ? Math.min(installment - paidThisMonth, balance) : 0;
+
+    let nextDueDate = null;
+    if (!closed && day) {
+      if (installmentPendingThisMonth > 0) {
+        nextDueDate = dueThisMonth;
+      } else {
+        const covered = installment > 0 && paidThisMonth >= installment;
+        let m = month;
+        let d = dayInMonth(m, day);
+        if (d < today || covered) { m = addMonths(m, 1); d = dayInMonth(m, day); }
+        while (d <= loan.date) { m = addMonths(m, 1); d = dayInMonth(m, day); }
+        nextDueDate = d;
+      }
+      if (loan.dueDate && nextDueDate > loan.dueDate) nextDueDate = loan.dueDate;
+    } else if (!closed) {
+      nextDueDate = loan.dueDate || null;
+    }
+
+    return {
+      ...loan,
+      paid,
+      balance,
+      progress: total > 0 ? Math.min(1, paid / total) : 1,
+      paymentsCount: payments.length,
+      lastPaymentDate: payments.length ? payments[0].date : null,
+      payments,
+      nextDueDate,
+      daysToDue: nextDueDate ? daysBetween(today, nextDueDate) : null,
+      overdue: !closed && !!loan.dueDate && loan.dueDate < today,
+      paidThisMonth,
+      installmentPendingThisMonth,
+      estimatedPaymentsLeft: installment > 0 ? Math.ceil(balance / installment) : null,
+    };
+  });
+}
+
+/**
+ * Totales de los préstamos activos (status 'active').
+ * @param {object[]} statusList resultado de loanStatus
+ * @returns {{owed:number, owedToMe:number, activeCount:number, pendingInstallmentsThisMonth:number,
+ *   nextPayment:{loanId:string, person:string, date:string, amount:number}|null}}
+ *   nextPayment: la cuota más próxima de un préstamo recibido (la que más urge pagar).
+ */
+export function loansSummary(statusList) {
+  const active = (statusList || []).filter((l) => l && !l.deleted && l.status !== 'paid');
+  const received = active.filter((l) => l.direction === LOAN.RECEIVED);
+  const next = received
+    .filter((l) => l.nextDueDate && l.balance > 0)
+    .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate))[0];
+  return {
+    owed: sum(received, (l) => l.balance),
+    owedToMe: sum(active.filter((l) => l.direction === LOAN.GIVEN), (l) => l.balance),
+    activeCount: active.length,
+    pendingInstallmentsThisMonth: sum(received, (l) => l.installmentPendingThisMonth),
+    nextPayment: next ? {
+      loanId: next.id,
+      person: next.person,
+      date: next.nextDueDate,
+      amount: next.installmentPendingThisMonth || Math.min(next.installmentAmount || next.balance, next.balance),
+    } : null,
+  };
 }

@@ -2,7 +2,7 @@
 
 ## Objetivos
 - Registrar gastos e ingresos en segundos desde el celular o el PC.
-- Analíticas y alertas accionables (presupuesto, ritmo de gasto, ahorro, lista de deseos).
+- Analíticas y alertas accionables (presupuesto, ritmo de gasto, ahorro, lista de deseos, préstamos).
 - **Costo $0**: sin servidores ni bases de datos pagas.
 - Arquitectura simple: sin frameworks, sin build step, sin dependencias de npm.
 
@@ -53,7 +53,7 @@ finanzas-app/
     alerts.js              motor de reglas de alertas
     categorizer.js         auto-categorización + parser de entrada rápida
     app.js                 bootstrap + router
-    ui/*.js                vistas
+    ui/*.js                vistas (loans.js = Préstamos)
   vendor/chart.umd.min.js
   private/seed.json        datos iniciales del Excel (NO versionado; se importa desde Ajustes)
   private/                 (no se versiona) datos reales y script Excel → seed.json
@@ -65,12 +65,28 @@ finanzas-app/
 Todas las entidades tienen `id` (string), `updatedAt` (ISO) y `deleted` (bool, tombstone para sync).
 Montos: **enteros en COP, siempre positivos**; el signo lo da `type`.
 
-- **Transaction** `{id, type:'expense'|'income', amount, date:'YYYY-MM-DD', categoryId, description, tags:[], createdAt, updatedAt, deleted}`
+- **Transaction** `{id, type:'expense'|'income', amount, date:'YYYY-MM-DD', categoryId, description, tags:[], loanId|null, createdAt, updatedAt, deleted}`
+  - `loanId`: préstamo al que abona (opcional). Registros anteriores no tienen el campo y se tratan como `null`.
 - **Category** `{id, name, type:'expense'|'income', icon, color, keywords:[], shared, fixed, order, updatedAt, deleted}`
   - `shared`: gasto compartido (apto, mercado…). `fixed`: costo fijo recurrente (cuota, Claro, gym).
 - **Budget** `{id:'YYYY-MM:categoryId', month:'YYYY-MM', categoryId, amount, updatedAt, deleted}`
 - **WishItem** `{id, name, price, priority:1|2|3 (1=alta), savedAmount, targetDate|null, status:'pending'|'bought'|'discarded', link, notes, createdAt, updatedAt, deleted}`
+- **Loan** `{id, direction:'received'|'given', person, principal, totalToPay, date:'YYYY-MM-DD', dueDate|null, installmentAmount, paymentDay:1..31|null, notes, status:'active'|'paid', createdAt, updatedAt, deleted}`
+  - `received` = me prestaron (debo); `given` = yo presté (me deben). `principal` = dinero que se movió;
+    `totalToPay` (≥ principal, por defecto igual) incluye intereses. `installmentAmount` 0 = sin cuota fija;
+    `paymentDay` = día del mes de la cuota (31 se recorta al último día del mes). `dueDate` = fecha límite final.
 - **Settings** (store `meta`, clave/valor) — ver `DEFAULT_SETTINGS` en `model.js`.
+
+### Regla contable de los préstamos
+Recibir un préstamo **no es un ingreso** y prestar **no es un gasto**: es deuda o dinero por cobrar, y
+contarlos inflaría o hundiría la tasa de ahorro y el presupuesto del mes. El préstamo vive solo en la
+entidad `Loan`; **solo los pagos son movimientos**:
+- pagar un préstamo recibido = **gasto** en la categoría `pago-prestamo` con `loanId`;
+- recibir un abono de un préstamo hecho = **ingreso** en `cobro-prestamo` con `loanId`.
+
+El saldo de un préstamo es `totalToPay − Σ pagos vinculados` (`analytics.loanStatus`). `pago-prestamo` es
+categoría fija (las cuotas no se extrapolan como gasto variable). Ambas categorías se agregan solas a los
+usuarios existentes (`ensureSeeded` crea las categorías por defecto que falten).
 
 ## Contratos entre módulos
 
@@ -85,16 +101,19 @@ bulkPut(store, objs, {fromSync=false}={}): Promise<void> // fromSync: respeta up
 getSetting(key, fallback): Promise<any>
 setSetting(key, value): Promise<void>
 getSettings(): Promise<object>           // DEFAULT_SETTINGS mezclado con lo guardado
-exportAll(): Promise<{app:'finanzas', version:1, exportedAt, transactions, categories, budgets, wishlist, settings}>
+exportAll(): Promise<{app:'finanzas', version:1, exportedAt, transactions, categories, budgets, wishlist, loans, settings}>
 importAll(data, {mode:'merge'|'replace'}): Promise<void>
 ensureSeeded(): Promise<void>            // primera ejecución: categorías por defecto + data/seed.json
 subscribe(fn): () => void                // fn({store, op}) en cada cambio; retorna unsubscribe
 changedSince(store, isoTime): Promise<obj[]> // incluye borrados
 ```
-Stores: `transactions`, `categories`, `budgets`, `wishlist`, `meta`. Exportar `STORES` (= `STORE_NAMES`).
+Stores: `transactions`, `categories`, `budgets`, `wishlist`, `loans`, `meta`. Exportar `STORES` (= `STORE_NAMES`).
+Versiones de IndexedDB: 1 = stores originales; **2 = + `loans`**. `onupgradeneeded` solo crea los stores que
+faltan, así que actualizar desde la v1 conserva todos los datos.
 Evento de `subscribe`: `{store, op:'put'|'remove'|'bulkPut'|'setting'|'import'|'seed', source:'local'|'sync'|'remote', key?}`
 (`source:'remote'` = cambio en otra pestaña vía BroadcastChannel; `key` solo en `op:'setting'`).
-`importAll` acepta también el formato del seed (`categories`/`settings` opcionales; entidades ausentes no se tocan).
+`importAll` acepta también el formato del seed (`categories`/`loans`/`settings` opcionales; entidades ausentes no se tocan:
+un respaldo anterior a los préstamos no borra los préstamos actuales, ni siquiera en modo reemplazar).
 
 ### sync.js
 ```js
@@ -110,7 +129,10 @@ Ajustes en `meta`: `syncRepo` ('usuario/repo'), `syncToken`, `syncPath`, `lastSy
 
 Protocolo (API REST de GitHub, `Authorization: Bearer <token>`, `X-GitHub-Api-Version: 2022-11-28`):
 1. `GET /repos/{repo}/contents/{path}` → `{content(base64), sha}`; 404 = archivo aún no existe.
-2. Documento remoto: `{app:'finanzas', version:1, updatedAt, transactions, categories, budgets, wishlist}` (incluye borrados).
+2. Documento remoto: `{app:'finanzas', version:1, updatedAt, transactions, categories, budgets, wishlist, loans}` (incluye borrados).
+   Las entidades salen de `SYNCED_STORES`. Un remoto sin `loans` (escrito por una versión anterior) se fusiona como
+   lista vacía. Al reescribir se parte del documento remoto (`{...doc}`): las claves que esta versión no conoce se
+   conservan, así ninguna diferencia de esquema entre versiones borra datos.
 3. Fusión por `id` con last-write-wins por `updatedAt`; ganadores remotos → `bulkPut(..., {fromSync:true})`.
 4. Si el resultado difiere del remoto → `PUT` con el `sha` leído (commit `sync: <dispositivo> <iso>`).
    Conflicto 409/422 (otro dispositivo escribió) → se repite el ciclo, máx. 3 intentos.
@@ -118,10 +140,13 @@ Protocolo (API REST de GitHub, `Authorization: Bearer <token>`, `X-GitHub-Api-Ve
 
 ### analytics.js (funciones puras; `today` inyectable como 'YYYY-MM-DD')
 ```js
-monthSummary({transactions, budgets, categories, month, today}) → {
+monthSummary({transactions, budgets, categories, month, today, warnPct?, loans?}) → {
   month, income, expense, net, savingsRate /*0..1|null*/, budgetTotal, budgetUsedPct,
-  daysInMonth, daysElapsed, monthProgress /*0..1*/, isCurrentMonth,
+  daysInMonth, daysElapsed, daysRemaining, monthProgress /*0..1*/, isCurrentMonth,
   projectedExpense, dailyAvgExpense, remainingBudget, dailyAllowance /*por día restante*/,
+  pendingFixed /*fijos presupuestados sin pagar*/,
+  pendingLoanPayments /*mes en curso: cuotas de préstamos recibidos sin pagar, sin contar lo ya reservado como fijo en pago-prestamo*/,
+  freeDailyAllowance /*(remainingBudget − pendingFixed − pendingLoanPayments) / días restantes*/,
   byCategory: [{categoryId, name, icon, color, spent, budget, pct /*spent/budget|null*/,
                 projected, status:'ok'|'warn'|'over'|'unbudgeted', count, shared, fixed}],
   unbudgetedSpent, topExpenses:[tx]
@@ -132,13 +157,27 @@ categoryMonthlyMatrix({transactions, categories, endMonth, months=6}) → {month
 weekdayPattern({transactions, month}) → [{weekday:0..6, label, total, count}]
 wishlistPlan({wishlist, monthlySavingsCapacity, availableNow}) → [{...item, remaining, monthsToAfford|null, affordableNow, etaMonth|null}]
 averageMonthlyNet({transactions, endMonth, months=3}) → number
+loanStatus({loans, transactions, today}) → [{...loan, paid, balance, progress /*0..1*/, paymentsCount,
+  lastPaymentDate, payments:[tx], nextDueDate|null, daysToDue|null /*<0 = cuota atrasada*/, overdue,
+  paidThisMonth, installmentPendingThisMonth, estimatedPaymentsLeft|null}]
+  // nextDueDate: cuota de este mes si está pendiente (aunque ya pasó su día); si no, el próximo día de pago
+  // (recortado al mes) en o después de hoy y posterior al desembolso; sin día de pago = dueDate; nunca
+  // después de dueDate; null si el saldo es 0 o está marcado como pagado.
+  // installmentPendingThisMonth: min(cuota − pagado este mes, saldo); 0 si el préstamo empezó después del día de pago del mes.
+loansSummary(loanStatusList) → {owed, owedToMe, activeCount, pendingInstallmentsThisMonth /*solo recibidos*/,
+  nextPayment:{loanId, person, date, amount}|null}
 ```
 
 ### alerts.js
 ```js
-computeAlerts({summary, prevSummary, transactions, wishlist, settings, today}) →
+computeAlerts({summary, prevSummary, transactions, wishlist, settings, today, loanStatuses?}) →
   [{id, level:'danger'|'warning'|'info'|'success', icon, title, message, categoryId?, action?:{label, href}}]
 // ordenadas danger > warning > info > success
+// Préstamos (solo activos; acción → #/prestamos):
+//   loan-overdue:{id}          danger: fecha límite vencida con saldo (recibido) · info "X te debe $Y" (hecho)
+//   loan-due:{id}:{YYYY-MM}    cuota pendiente a ≤5 días o atrasada → warning; a ≤15 días → info (hechos: info a ≤5 días)
+//   loan-done:{id}             success: saldo 0 pero sigue activo → sugerir "Marcar como pagado"
+//   allowance:{mes}            el "libre por día" descuenta también pendingLoanPayments
 ```
 
 ### categorizer.js
@@ -153,7 +192,11 @@ normalize(text) → string // minúsculas, sin tildes, sin números
 - **Celular** (<768px): navegación inferior, botón flotante “+”, hoja de captura rápida
   (monto grande con teclado numérico, descripción con sugerencia de categoría, chips de categoría,
   gasto/ingreso, fecha = hoy). Inicio: disponible del mes, barra de ritmo, alertas, top categorías.
+  Préstamos no ocupa pestaña inferior (siguen 5): se llega desde la tarjeta "Préstamos" de Inicio y desde Ajustes.
 - **PC** (≥1024px): barra lateral, dashboard en grilla con más gráficas (diario acumulado vs
   presupuesto, donut por categoría, tendencia 6 meses, matriz categoría×mes, patrón por día de semana).
-- Vistas: `#/` Inicio · `#/movimientos` · `#/presupuesto` · `#/deseos` · `#/analisis` · `#/ajustes`.
+- Vistas: `#/` Inicio · `#/movimientos` · `#/presupuesto` · `#/deseos` · `#/prestamos` · `#/analisis` · `#/ajustes`.
+- Registro rápido (`openQuickAdd({data, tx?, prefill?})`): `prefill` = `{type, amount, description, categoryId, date, loanId}`
+  (lo usan "Lo compré" en Deseos y "Registrar pago" en Préstamos). Con la categoría `pago-prestamo`/`cobro-prestamo`
+  aparece un selector opcional de préstamo (`loanId`); editar un movimiento conserva su `loanId`.
 - Tema claro/oscuro automático. Español (Colombia), moneda COP sin decimales.

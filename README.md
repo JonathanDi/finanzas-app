@@ -16,6 +16,7 @@ Funciona en el celular (instalable como app) y en el PC (dashboard con más grá
 | Movimientos | Lista por día, filtros, edición, exportar CSV |
 | Presupuesto | Presupuesto mensual por categoría, copiar del mes anterior |
 | Deseos | Lista de compras deseadas y en cuántos meses puedes pagarlas |
+| Préstamos | Lo que te prestaron y lo que prestaste: saldo, cuotas, próximo pago, historial de pagos |
 | Análisis | Tendencia de 6 meses, categoría × mes, patrón semanal, gastos sin presupuesto |
 | Ajustes | Sincronización, metas, categorías, respaldo/importación |
 
@@ -24,7 +25,12 @@ Funciona en el celular (instalable como app) y en el PC (dashboard con más grá
 
 **Alertas:** categoría pasada de presupuesto, ritmo que la hará pasarse (con tope diario sugerido),
 proyección del mes, gasto sin presupuesto, gastos inusualmente grandes, picos frente al mes anterior,
-tasa de ahorro frente a tu meta, ingresos sin registrar y deseos que ya puedes comprar.
+tasa de ahorro frente a tu meta, ingresos sin registrar, deseos que ya puedes comprar, cuotas de
+préstamos próximas o atrasadas y préstamos vencidos.
+
+**Préstamos:** recibir un préstamo no cuenta como ingreso (ni prestar como gasto); solo los pagos se
+registran, como gasto en *Pago de préstamos* o ingreso en *Cobro de préstamos*, vinculados al préstamo.
+Las cuotas pendientes del mes se descuentan del *Libre por día*. En el celular se llega desde Inicio o Ajustes.
 
 ## Usarla
 

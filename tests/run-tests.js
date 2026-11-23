@@ -1,10 +1,10 @@
 // Mini test runner sin dependencias. Abrir tests/tests.html desde un servidor estático
 // (p. ej. `python -m http.server` en la raíz del proyecto) y ver resultados en la página y consola.
 
-import { DEFAULT_CATEGORIES, DEFAULT_SETTINGS } from '../js/model.js';
+import { DEFAULT_CATEGORIES, DEFAULT_SETTINGS, createTransaction, createLoan, validateLoan } from '../js/model.js';
 import {
   monthSummary, dailySeries, monthlyTrend, categoryMonthlyMatrix, weekdayPattern,
-  averageMonthlyNet, wishlistPlan, previousMonth, spendingByCategory,
+  averageMonthlyNet, wishlistPlan, previousMonth, spendingByCategory, loanStatus, loansSummary,
 } from '../js/analytics.js';
 import { computeAlerts } from '../js/alerts.js';
 import { parseQuickEntry, suggestCategory, normalize } from '../js/categorizer.js';
@@ -330,6 +330,175 @@ test('computeAlerts: ahorro y deseos alcanzables', () => {
   assert(ids.includes('savings-ok:2026-11'), `ahorro ok en ${ids}`);
   assert(ids.includes('wish-affordable:2026-11'), `deseo alcanzable en ${ids}`);
   assert(!ids.includes('no-income:2026-11'), 'hay ingresos');
+});
+
+// ---------- préstamos ----------
+const loan = (extra = {}) => ({
+  id: 'L1', direction: 'received', person: 'Mamá', principal: 2000000, totalToPay: 2000000,
+  date: '2026-09-01', dueDate: null, installmentAmount: 500000, paymentDay: 15, notes: '', status: 'active', ...extra,
+});
+const pay = (id, date, amount, loanId = 'L1', extra = {}) => ({
+  id, type: 'expense', date, categoryId: 'pago-prestamo', amount, description: '', loanId, ...extra,
+});
+const statusOf = (l, txs = [], today = TODAY) => loanStatus({ loans: [l], transactions: txs, today })[0];
+
+test('model: createLoan, validateLoan y loanId en transacciones', () => {
+  const l = createLoan({ person: ' Mamá ', principal: '2000000', paymentDay: '15' });
+  assertDeep([l.direction, l.person, l.totalToPay, l.paymentDay, l.installmentAmount, l.dueDate, l.status],
+    ['received', 'Mamá', 2000000, 15, 0, null, 'active']);
+  assertEqual(createLoan({ paymentDay: 0 }).paymentDay, null);
+  assertEqual(createLoan({ paymentDay: 32 }).paymentDay, null);
+  assertEqual(createLoan({ direction: 'given' }).direction, 'given');
+  assertDeep(validateLoan(l), []);
+  assert(validateLoan(createLoan({ principal: 0 })).length >= 2, 'sin persona ni monto');
+  assert(validateLoan(createLoan({ person: 'X', principal: 100, totalToPay: 50 })).some((e) => e.includes('total')), 'total < monto');
+  assertEqual(createTransaction({ amount: 1 }).loanId, null, 'registro viejo sin loanId');
+  assertEqual(createTransaction({ amount: 1, loanId: 'L1' }).loanId, 'L1');
+  assert(DEFAULT_CATEGORIES.some((c) => c.id === 'pago-prestamo' && c.type === 'expense' && c.fixed), 'categoría pago (fija: sin alerta de ritmo)');
+  assert(DEFAULT_CATEGORIES.some((c) => c.id === 'cobro-prestamo' && c.type === 'income'), 'categoría cobro');
+});
+
+test('loanStatus: saldo, progreso y cuota pendiente del mes', () => {
+  const txs = [
+    pay('p1', '2026-10-15', 500000),
+    pay('p2', '2026-11-02', 200000),
+    pay('p3', '2026-11-03', 999999, 'L1', { deleted: true }),
+    pay('p4', '2026-11-05', 50000, null),
+    pay('p5', '2026-11-06', 70000, 'OTRO'),
+  ];
+  const l = statusOf(loan(), txs);
+  assertEqual(l.paid, 700000, 'paid');
+  assertEqual(l.balance, 1300000, 'balance');
+  assertClose(l.progress, 0.35, 1e-9, 'progress');
+  assertEqual(l.paymentsCount, 2);
+  assertEqual(l.lastPaymentDate, '2026-11-02');
+  assertEqual(l.paidThisMonth, 200000);
+  assertEqual(l.installmentPendingThisMonth, 300000);
+  assertEqual(l.nextDueDate, '2026-11-15');
+  assertEqual(l.daysToDue, 5);
+  assertEqual(l.overdue, false);
+  assertEqual(l.estimatedPaymentsLeft, 3);
+  assertDeep(l.payments.map((p) => p.id), ['p2', 'p1'], 'pagos del más reciente al más viejo');
+});
+
+test('loanStatus: día 31 en un mes de 30 días y cuota ya cubierta', () => {
+  const l31 = loan({ paymentDay: 31 });
+  const a = statusOf(l31);
+  assertEqual(a.nextDueDate, '2026-11-30', 'noviembre tiene 30 días');
+  assertEqual(a.daysToDue, 20);
+  assertEqual(a.installmentPendingThisMonth, 500000);
+  const b = statusOf(l31, [pay('p1', '2026-11-05', 500000)]);
+  assertEqual(b.installmentPendingThisMonth, 0, 'cuota de noviembre cubierta');
+  assertEqual(b.nextDueDate, '2026-12-31', 'siguiente: diciembre');
+  assertEqual(statusOf(l31, [], '2027-02-03').nextDueDate, '2027-02-28', 'febrero');
+});
+
+test('loanStatus: cuota atrasada, vencido, sin día de pago y primer mes', () => {
+  const late = statusOf(loan(), [], '2026-11-20');
+  assertEqual(late.nextDueDate, '2026-11-15', 'la cuota pendiente sigue siendo la del 15');
+  assertEqual(late.daysToDue, -5);
+  assertEqual(late.installmentPendingThisMonth, 500000);
+
+  const overdue = statusOf(loan({ paymentDay: null, installmentAmount: 0, dueDate: '2026-11-01' }));
+  assertEqual(overdue.overdue, true);
+  assertEqual(overdue.nextDueDate, '2026-11-01', 'sin día de pago → fecha límite');
+  assertEqual(overdue.daysToDue, -9);
+  assertEqual(overdue.installmentPendingThisMonth, 0);
+  assertEqual(overdue.estimatedPaymentsLeft, null);
+
+  const fresh = statusOf(loan({ date: '2026-11-12', paymentDay: 5 }), [], '2026-11-20');
+  assertEqual(fresh.installmentPendingThisMonth, 0, 'prestado después del día de pago de este mes');
+  assertEqual(fresh.nextDueDate, '2026-12-05');
+
+  const capped = statusOf(loan({ paymentDay: 20, dueDate: '2026-11-18' }), [], TODAY);
+  assertEqual(capped.nextDueDate, '2026-11-18', 'nunca después de la fecha límite');
+});
+
+test('loanStatus: saldado, intereses, última cuota y borrados', () => {
+  const done = statusOf(loan({ totalToPay: 600000 }), [pay('p1', '2026-10-15', 600000)]);
+  assertDeep([done.balance, done.progress, done.nextDueDate, done.overdue, done.installmentPendingThisMonth, done.estimatedPaymentsLeft],
+    [0, 1, null, false, 0, 0]);
+  const interest = statusOf(loan({ totalToPay: 2400000 }), [pay('p1', '2026-10-15', 400000)]);
+  assertEqual(interest.balance, 2000000);
+  const last = statusOf(loan({ totalToPay: 600000 }), [pay('p1', '2026-10-15', 500000)]);
+  assertEqual(last.installmentPendingThisMonth, 100000, 'la última cuota se recorta al saldo');
+  const paid = statusOf(loan({ status: 'paid' }));
+  assertDeep([paid.nextDueDate, paid.installmentPendingThisMonth], [null, 0], 'marcado como pagado');
+  assertEqual(loanStatus({ loans: [loan({ deleted: true })], transactions: [], today: TODAY }).length, 0);
+  assertDeep(loanStatus({ loans: undefined, transactions: undefined, today: TODAY }), []);
+});
+
+test('loansSummary', () => {
+  const loans = [
+    loan(),
+    loan({ id: 'L2', person: 'Banco', paymentDay: 12, installmentAmount: 100000, totalToPay: 300000 }),
+    loan({ id: 'G1', direction: 'given', person: 'Andrés', totalToPay: 400000, principal: 400000 }),
+    loan({ id: 'P1', status: 'paid' }),
+  ];
+  const txs = [pay('p1', '2026-11-02', 200000), pay('g1', '2026-11-03', 100000, 'G1', { type: 'income', categoryId: 'cobro-prestamo' })];
+  const sum = loansSummary(loanStatus({ loans, transactions: txs, today: TODAY }));
+  assertEqual(sum.owed, 1800000 + 300000, 'owed');
+  assertEqual(sum.owedToMe, 300000, 'owedToMe');
+  assertEqual(sum.activeCount, 3);
+  assertEqual(sum.pendingInstallmentsThisMonth, 300000 + 100000, 'solo recibidos');
+  assertDeep(sum.nextPayment, { loanId: 'L2', person: 'Banco', date: '2026-11-12', amount: 100000 });
+  assertDeep(loansSummary([]), { owed: 0, owedToMe: 0, activeCount: 0, pendingInstallmentsThisMonth: 0, nextPayment: null });
+});
+
+test('monthSummary con préstamos: reserva cuotas en lo libre por día', () => {
+  const loans = [loan({ installmentAmount: 60000, totalToPay: 600000 }), loan({ id: 'G1', direction: 'given' })];
+  const s = monthSummary({ transactions: smallTx, budgets: smallBudgets, categories: smallCategories, month: MONTH, today: TODAY, loans });
+  assertEqual(s.expense, 210000, 'el préstamo no es gasto');
+  assertEqual(s.pendingFixed, 50000);
+  assertEqual(s.pendingLoanPayments, 60000, 'cuota recibida pendiente');
+  assertClose(s.freeDailyAllowance, (140000 - 50000 - 60000) / 21, 1e-9, 'freeDailyAllowance');
+  assertClose(s.dailyAllowance, 140000 / 21, 1e-9, 'dailyAllowance no cambia');
+  assertEqual(small().pendingLoanPayments, 0, 'sin préstamos');
+
+  const withPay = monthSummary({
+    transactions: [...smallTx, pay('lp', '2026-11-04', 20000)], budgets: smallBudgets, categories: smallCategories, month: MONTH, today: TODAY, loans,
+  });
+  assertEqual(withPay.expense, 230000, 'el pago sí es gasto');
+  assertEqual(withPay.pendingLoanPayments, 40000);
+
+  const past = monthSummary({ transactions: smallTx, budgets: smallBudgets, categories: smallCategories, month: '2026-10', today: TODAY, loans });
+  assertEqual(past.pendingLoanPayments, 0, 'solo el mes en curso');
+
+  const cats = [...smallCategories, { id: 'pago-prestamo', name: 'Pago de préstamos', type: 'expense', fixed: true }];
+  const budgets = [...smallBudgets, { id: '2026-11:pago-prestamo', month: MONTH, categoryId: 'pago-prestamo', amount: 60000 }];
+  const reserved = monthSummary({ transactions: smallTx, budgets, categories: cats, month: MONTH, today: TODAY, loans });
+  assertEqual(reserved.pendingFixed, 110000);
+  assertEqual(reserved.pendingLoanPayments, 0, 'no cuenta dos veces lo ya presupuestado como fijo');
+});
+
+test('computeAlerts: préstamos', () => {
+  const loans = [
+    loan({ id: 'due5' }),                                                     // cuota el 15 (en 5 días)
+    loan({ id: 'due12', person: 'Banco', paymentDay: 22 }),                   // en 12 días
+    loan({ id: 'due20', person: 'Tío', paymentDay: 30 }),                     // en 20 días: sin alerta
+    loan({ id: 'late', person: 'Ana', paymentDay: null, installmentAmount: 0, dueDate: '2026-11-01' }),
+    loan({ id: 'done', person: 'Luis', totalToPay: 100000, principal: 100000 }),
+    loan({ id: 'gave', direction: 'given', person: 'Andrés', paymentDay: null, installmentAmount: 0, dueDate: '2026-11-05', totalToPay: 300000, principal: 300000 }),
+    loan({ id: 'closed', status: 'paid', dueDate: '2026-10-01' }),
+  ];
+  const txs = [pay('d1', '2026-10-20', 100000, 'done'), pay('g1', '2026-10-20', 100000, 'gave', { type: 'income' })];
+  const loanStatuses = loanStatus({ loans, transactions: txs, today: TODAY });
+  const alerts = computeAlerts({ summary: small(), transactions: smallTx, settings: DEFAULT_SETTINGS, today: TODAY, loanStatuses });
+  const byId = Object.fromEntries(alerts.map((a) => [a.id, a]));
+  assertEqual(byId['loan-overdue:late']?.level, 'danger', 'vencido');
+  assertEqual(byId['loan-due:due5:2026-11']?.level, 'warning', 'cuota en 5 días');
+  assertEqual(byId['loan-due:due12:2026-11']?.level, 'info', 'cuota en 12 días');
+  assert(!alerts.some((a) => a.id.startsWith('loan-due:due20')), 'a 20 días no alerta');
+  assertEqual(byId['loan-done:done']?.level, 'success', 'saldado pero activo');
+  assertEqual(byId['loan-overdue:gave']?.level, 'info', 'me deben');
+  assert(byId['loan-overdue:gave'].title.includes('Andrés te debe'), byId['loan-overdue:gave'].title);
+  assert(!alerts.some((a) => a.id.includes('closed')), 'pagados no alertan');
+  assert(byId['loan-due:due5:2026-11'].message.includes('500.000'), 'monto en el mensaje');
+  assert(alerts.filter((a) => a.id.startsWith('loan-')).every((a) => a.action.href === '#/prestamos'), 'acción a #/prestamos');
+
+  const s = monthSummary({ transactions: smallTx, budgets: smallBudgets, categories: smallCategories, month: MONTH, today: TODAY, loans: [loan({ installmentAmount: 60000 })] });
+  const allowance = computeAlerts({ summary: s, settings: DEFAULT_SETTINGS }).find((a) => a.id === 'allowance:2026-11');
+  assert(allowance.message.includes('cuotas de préstamos'), allowance.message);
 });
 
 run();

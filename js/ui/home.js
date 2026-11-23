@@ -1,8 +1,8 @@
 // Vista Inicio: KPIs del mes, ritmo, alertas, categorías y movimientos recientes.
 
-import { monthSummary, dailySeries, previousMonth } from '../analytics.js';
+import { monthSummary, dailySeries, previousMonth, loanStatus, loansSummary } from '../analytics.js';
 import { computeAlerts } from '../alerts.js';
-import { esc, money, moneyShort, pct } from '../format.js';
+import { esc, money, moneyShort, pct, dateLabel } from '../format.js';
 import { monthNav, emptyState, meter, statusTag, catIcon, txItem, readLocal, writeLocal } from './components.js';
 import { cumulativeChart, donutChart } from './charts.js';
 import { pickAndImport } from './settings.js';
@@ -14,12 +14,12 @@ const RECENT = 6;
 export function summarize(ctx, month = ctx.month) {
   return monthSummary({
     transactions: ctx.transactions, budgets: ctx.budgets, categories: ctx.categories,
-    month, today: ctx.today, warnPct: (Number(ctx.settings.warnPct) || 80) / 100,
+    month, today: ctx.today, warnPct: (Number(ctx.settings.warnPct) || 80) / 100, loans: ctx.loans,
   });
 }
 
 export function render(el, ctx) {
-  if (!ctx.transactions.length && !ctx.budgets.length) {
+  if (!ctx.transactions.length && !ctx.budgets.length && !ctx.loans.length) {
     el.innerHTML = onboarding();
     el.querySelector('[data-import]').addEventListener('click', () => pickAndImport());
     return;
@@ -27,9 +27,11 @@ export function render(el, ctx) {
 
   const s = summarize(ctx);
   const prev = summarize(ctx, previousMonth(ctx.month));
+  const loanStatuses = loanStatus({ loans: ctx.loans, transactions: ctx.transactions, today: ctx.today });
   const dismissed = new Set(readLocal(DISMISSED_KEY, []));
   const alerts = computeAlerts({
     summary: s, prevSummary: prev, transactions: ctx.transactions, wishlist: ctx.wishlist, settings: ctx.settings, today: ctx.today,
+    loanStatuses,
   }).filter((a) => !dismissed.has(a.id));
 
   el.innerHTML = `
@@ -45,6 +47,7 @@ export function render(el, ctx) {
         ${categoriesCard(s)}
       </div>
       <div class="stack span-5">
+        ${loansCard(loansSummary(loanStatuses))}
         ${ctx.isDesktop ? chartCards(s) : ''}
         ${recentCard(s, ctx)}
       </div>
@@ -91,11 +94,15 @@ function kpis(s, ctx) {
   } else {
     // Muestra lo libre de verdad: lo restante menos los fijos que aún falta pagar.
     const days = `${s.daysRemaining} ${s.daysRemaining === 1 ? 'día' : 'días'}`;
-    const sub = s.pendingFixed > 0
-      ? `${esc(moneyShort(s.remainingBudget))} restantes − ${esc(moneyShort(s.pendingFixed))} de fijos por pagar · ${days}`
-      : `${esc(moneyShort(s.remainingBudget))} restantes · ${days}`;
-    const short = s.pendingFixed > s.remainingBudget
-      ? `<br><span class="bad">Faltan ${esc(moneyShort(s.pendingFixed - s.remainingBudget))} para cubrir los fijos</span>` : '';
+    const loanDue = s.pendingLoanPayments || 0;
+    const reserved = s.pendingFixed + loanDue;
+    const minus = [
+      s.pendingFixed > 0 ? ` − ${esc(moneyShort(s.pendingFixed))} de fijos por pagar` : '',
+      loanDue > 0 ? ` − ${esc(moneyShort(loanDue))} de cuotas de préstamo pendientes` : '',
+    ].join('');
+    const sub = `${esc(moneyShort(s.remainingBudget))} restantes${minus} · ${days}`;
+    const short = reserved > s.remainingBudget
+      ? `<br><span class="bad">Faltan ${esc(moneyShort(reserved - s.remainingBudget))} para cubrir ${loanDue > 0 ? (s.pendingFixed > 0 ? 'fijos y cuotas' : 'las cuotas') : 'los fijos'}</span>` : '';
     allowance = kpi('Libre por día', money(s.freeDailyAllowance), sub + short, 'hero');
   }
 
@@ -165,6 +172,26 @@ function alertsCard(alerts) {
         <button type="button" class="dismiss" data-dismiss="${esc(a.id)}" aria-label="Descartar alerta">✕</button>
       </li>`).join('')}
     </ul>
+  </section>`;
+}
+
+/** Acceso a Préstamos (en el celular no están en la barra inferior). */
+function loansCard(sum) {
+  let detail = 'Registra lo que te prestaron o prestaste y sus pagos';
+  if (sum.activeCount) {
+    const parts = [];
+    if (sum.owed > 0) parts.push(`Debes ${esc(money(sum.owed))}`);
+    if (sum.nextPayment) parts.push(`próxima cuota ${esc(moneyShort(sum.nextPayment.amount))} el ${esc(dateLabel(sum.nextPayment.date))}`);
+    if (sum.owedToMe > 0) parts.push(`te deben ${esc(money(sum.owedToMe))}`);
+    detail = parts.join(' · ') || 'Préstamos al día';
+  }
+  return `<section class="card" aria-label="Préstamos">
+    <a class="loan-link" href="#/prestamos">
+      <span class="cat-icon" aria-hidden="true">🏦</span>
+      <strong>Préstamos</strong>
+      <span class="go">Ver →</span>
+      <span class="small muted">${detail}</span>
+    </a>
   </section>`;
 }
 

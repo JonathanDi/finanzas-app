@@ -11,6 +11,7 @@ import * as home from './ui/home.js';
 import * as transactions from './ui/transactions.js';
 import * as budget from './ui/budget.js';
 import * as wishlist from './ui/wishlist.js';
+import * as loans from './ui/loans.js';
 import * as analysis from './ui/analysis.js';
 import * as settings from './ui/settings.js';
 
@@ -19,12 +20,13 @@ const ROUTES = {
   '/movimientos': transactions,
   '/presupuesto': budget,
   '/deseos': wishlist,
+  '/prestamos': loans,
   '/analisis': analysis,
   '/ajustes': settings,
 };
 const TITLES = {
   '/': 'Inicio', '/movimientos': 'Movimientos', '/presupuesto': 'Presupuesto',
-  '/deseos': 'Deseos', '/analisis': 'Análisis', '/ajustes': 'Ajustes',
+  '/deseos': 'Deseos', '/prestamos': 'Préstamos', '/analisis': 'Análisis', '/ajustes': 'Ajustes',
 };
 // Ajustes que cambian solos (sync) y no deben redibujar la vista.
 const QUIET_SETTINGS = new Set(['lastSyncAt', 'lastPushAt', 'seeded']);
@@ -46,11 +48,12 @@ function parseHash() {
 }
 
 async function loadData() {
-  const [txs, allCats, budgets, wishes, cfg] = await Promise.all([
+  const [txs, allCats, budgets, wishes, loanList, cfg] = await Promise.all([
     store.getAll('transactions'),
     store.getAll('categories', { includeDeleted: true }),
     store.getAll('budgets'),
     store.getAll('wishlist'),
+    store.getAll('loans'),
     store.getSettings(),
   ]);
   const categories = allCats.filter((c) => !c.deleted).sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
@@ -60,6 +63,7 @@ async function loadData() {
     catMap: new Map(allCats.map((c) => [c.id, c])),   // incluye borradas para mostrar históricos
     budgets,
     wishlist: wishes,
+    loans: loanList,
     settings: cfg,
   };
   applyTheme(cfg.theme);

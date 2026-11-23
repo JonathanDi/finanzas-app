@@ -51,6 +51,7 @@ export function render(el, ctx) {
     <div class="view-head"><h1>Ajustes</h1></div>
     <div class="dash">
       <div class="stack span-6">
+        ${loansLinkCard(ctx)}
         ${syncCard(s)}
         ${prefsCard(s)}
         ${backupCard()}
@@ -66,6 +67,20 @@ export function render(el, ctx) {
   bindBackup(el, ctx);
 
   if (ctx.params.get('s') === 'sync') el.querySelector('#sync').scrollIntoView({ block: 'start' });
+}
+
+/* ---------- Préstamos (acceso desde el celular, donde no están en la barra inferior) ---------- */
+
+function loansLinkCard(ctx) {
+  const n = ctx.loans.filter((l) => l.status !== 'paid').length;
+  return `<section class="card">
+    <a class="loan-link" href="#/prestamos">
+      <span class="cat-icon" aria-hidden="true">🏦</span>
+      <strong>Préstamos</strong>
+      <span class="go">Ver →</span>
+      <span class="small muted">${n ? `${n} ${n === 1 ? 'préstamo activo' : 'préstamos activos'}` : 'Lleva la cuenta de lo que debes y te deben'}</span>
+    </a>
+  </section>`;
 }
 
 /* ---------- Sincronización ---------- */

@@ -1,8 +1,15 @@
 // Modelo de datos compartido. Ver ARCHITECTURE.md.
 
 export const TX = Object.freeze({ EXPENSE: 'expense', INCOME: 'income' });
-export const STORE_NAMES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist', 'meta']);
-export const SYNCED_STORES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist']);
+export const STORE_NAMES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist', 'loans', 'meta']);
+export const SYNCED_STORES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist', 'loans']);
+
+// Préstamos. Regla contable: recibir un préstamo NO es un ingreso y prestar NO es un gasto
+// (es deuda / dinero por cobrar; contarlos distorsionaría la tasa de ahorro y el presupuesto).
+// Solo los pagos son movimientos: pagar un préstamo recibido = gasto en 'pago-prestamo' con
+// loanId; recibir un abono de un préstamo hecho = ingreso en 'cobro-prestamo' con loanId.
+export const LOAN = Object.freeze({ RECEIVED: 'received', GIVEN: 'given' });
+export const LOAN_CATEGORY = Object.freeze({ [LOAN.RECEIVED]: 'pago-prestamo', [LOAN.GIVEN]: 'cobro-prestamo' });
 
 // Categorías por defecto. Las primeras 11 vienen de la pestaña "General" del Excel.
 // keywords: palabras (normalizadas, sin tildes) que disparan la auto-categorización.
@@ -41,6 +48,10 @@ export const DEFAULT_CATEGORIES = [
   c('freelance', 'Proyectos extra', '🧑‍💻', '#087f5b', { type: TX.INCOME, keywords: ['freelance', 'proyecto', 'consultoria', 'honorarios'] }),
   c('reembolsos', 'Reembolsos', '↩️', '#5c940d', { type: TX.INCOME, keywords: ['reembolso', 'devolucion', 'me pagaron', 'transferencia de'] }),
   c('otros-ingresos', 'Otros ingresos', '💰', '#74b816', { type: TX.INCOME, keywords: ['ingreso', 'venta', 'regalo', 'intereses'] }),
+  // Préstamos (al final para no cambiar el orden de las existentes). Ver regla contable arriba.
+  // 'pago-prestamo' es fijo: las cuotas no se extrapolan linealmente (no hay alerta de ritmo).
+  c('pago-prestamo', 'Pago de préstamos', '🏦', '#5c7cfa', { fixed: true, keywords: ['pago prestamo', 'cuota prestamo', 'abono prestamo', 'abono deuda', 'pago deuda'] }),
+  c('cobro-prestamo', 'Cobro de préstamos', '🤝', '#20c997', { type: TX.INCOME, keywords: ['me pago', 'abono a mi favor', 'cobro prestamo'] }),
 ].map((cat, i) => ({ ...cat, order: i }));
 
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -92,6 +103,7 @@ export function createTransaction(p = {}) {
     categoryId: p.categoryId || 'otros',
     description: (p.description || '').trim(),
     tags: Array.isArray(p.tags) ? p.tags : [],
+    loanId: p.loanId || null,   // préstamo al que abona (opcional; registros viejos no lo traen)
     createdAt: p.createdAt || t,
     updatedAt: p.updatedAt || t,
     deleted: !!p.deleted,
@@ -143,6 +155,29 @@ export function createWishItem(p = {}) {
   };
 }
 
+export function createLoan(p = {}) {
+  const t = nowISO();
+  const principal = Math.abs(toInt(p.principal));
+  const totalToPay = Math.abs(toInt(p.totalToPay));
+  const day = Math.round(Number(p.paymentDay));
+  return {
+    id: p.id || newId(),
+    direction: p.direction === LOAN.GIVEN ? LOAN.GIVEN : LOAN.RECEIVED,
+    person: (p.person || '').trim(),             // quién me prestó / a quién le presté
+    principal,                                    // monto que se movió
+    totalToPay: totalToPay > 0 ? totalToPay : principal,   // incluye intereses
+    date: p.date || todayStr(),                   // cuándo se movió el dinero
+    dueDate: p.dueDate || null,                   // fecha límite final
+    installmentAmount: Math.abs(toInt(p.installmentAmount)),   // 0 = sin cuota fija
+    paymentDay: day >= 1 && day <= 31 ? day : null,            // día del mes de la cuota
+    notes: (p.notes || '').trim(),
+    status: p.status === 'paid' ? 'paid' : 'active',
+    createdAt: p.createdAt || t,
+    updatedAt: p.updatedAt || t,
+    deleted: !!p.deleted,
+  };
+}
+
 /** Devuelve lista de errores legibles (vacía si es válida). */
 export function validateTransaction(tx) {
   const errors = [];
@@ -157,5 +192,21 @@ export function validateWishItem(w) {
   const errors = [];
   if (!w.name) errors.push('Escribe un nombre.');
   if (w.price < 0) errors.push('Precio inválido.');
+  return errors;
+}
+
+export function validateLoan(l) {
+  const errors = [];
+  const received = l.direction !== LOAN.GIVEN;
+  const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
+  if (!l.person) errors.push(received ? 'Escribe quién te prestó.' : 'Escribe a quién le prestaste.');
+  if (!l.principal || l.principal <= 0) errors.push(received ? 'El monto recibido debe ser mayor que 0.' : 'El monto prestado debe ser mayor que 0.');
+  if (l.totalToPay < l.principal) errors.push('El total a pagar no puede ser menor que el monto del préstamo.');
+  if (!isDate(l.date)) errors.push('Fecha del préstamo inválida.');
+  if (l.dueDate && !isDate(l.dueDate)) errors.push('Fecha límite inválida.');
+  else if (l.dueDate && isDate(l.date) && l.dueDate < l.date) errors.push('La fecha límite no puede ser anterior a la fecha del préstamo.');
+  if (l.installmentAmount > l.totalToPay) errors.push('La cuota no puede ser mayor que el total a pagar.');
+  if (l.paymentDay != null && !(l.paymentDay >= 1 && l.paymentDay <= 31)) errors.push('El día de pago debe estar entre 1 y 31.');
+  if (![LOAN.RECEIVED, LOAN.GIVEN].includes(l.direction)) errors.push('Tipo de préstamo inválido.');
   return errors;
 }

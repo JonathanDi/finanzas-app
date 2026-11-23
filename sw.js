@@ -1,7 +1,7 @@
 // Service worker: cache-first para el shell de la app. Los datos nunca se precachean
 // (data/seed.json es opcional y va directo a la red); la API de GitHub (otro origen) no se toca.
 
-const VERSION = 'v1';
+const VERSION = 'v2';
 const CACHE = `finanzas-shell-${VERSION}`;
 
 const SHELL = [
@@ -29,13 +29,18 @@ const SHELL = [
   './js/ui/transactions.js',
   './js/ui/budget.js',
   './js/ui/wishlist.js',
+  './js/ui/loans.js',
   './js/ui/analysis.js',
   './js/ui/settings.js',
   './js/ui/quickadd.js',
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache:'reload' salta la caché HTTP del navegador (GitHub Pages sirve con max-age=600): sin esto
+  // la versión nueva podría precachear archivos viejos y mezclar módulos de dos versiones.
+  event.waitUntil(caches.open(CACHE)
+    .then((c) => c.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {

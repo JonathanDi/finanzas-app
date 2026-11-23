@@ -136,13 +136,13 @@ export function catIcon(cat) {
   return `<span class="cat-icon" style="background:color-mix(in srgb, ${esc(color)} 18%, transparent)" aria-hidden="true">${esc(cat?.icon || '🏷️')}</span>`;
 }
 
-/** Fila de movimiento (botón para editar). */
-export function txItem(tx, cat, { showDate = false } = {}) {
+/** Fila de movimiento (botón para editar). loanBadge: marca los pagos/abonos de préstamos. */
+export function txItem(tx, cat, { showDate = false, loanBadge = true } = {}) {
   const sign = tx.type === TX.INCOME ? '+' : '−';
   const meta = [cat?.name || 'Sin categoría', showDate ? dateLabel(tx.date) : ''].filter(Boolean).join(' · ');
   return `<li><button type="button" class="tx-item" data-edit-tx="${esc(tx.id)}">
     ${catIcon(cat)}
-    <span class="tx-desc">${esc(tx.description || cat?.name || 'Movimiento')}</span>
+    <span class="tx-desc">${esc(tx.description || cat?.name || 'Movimiento')}${loanBadge && tx.loanId ? '<span class="status-tag loan">préstamo</span>' : ''}</span>
     <span class="tx-amt ${tx.type === TX.INCOME ? 'income' : ''}">${sign}${esc(money(tx.amount))}</span>
     <span class="tx-meta">${esc(meta)}</span>
   </button></li>`;
@@ -167,10 +167,10 @@ const csvCell = (v) => {
 
 /** CSV separado por ';' (Excel en español) con BOM para que abra bien las tildes. */
 export function transactionsCsv(transactions, catMap) {
-  const head = ['fecha', 'tipo', 'categoria', 'descripcion', 'monto'];
+  const head = ['fecha', 'tipo', 'categoria', 'descripcion', 'monto', 'prestamo_id'];
   const rows = [...transactions]
     .sort((a, b) => a.date.localeCompare(b.date))
-    .map((t) => [t.date, t.type === TX.INCOME ? 'ingreso' : 'gasto', catMap.get(t.categoryId)?.name || t.categoryId, t.description, t.amount]);
+    .map((t) => [t.date, t.type === TX.INCOME ? 'ingreso' : 'gasto', catMap.get(t.categoryId)?.name || t.categoryId, t.description, t.amount, t.loanId || '']);
   return '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(';')).join('\r\n');
 }
 

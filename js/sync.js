@@ -262,7 +262,10 @@ async function runSync() {
 async function syncCycle(repo, token, path, totals) {
   const { doc, sha } = await readRemote(repo, token, path);
   const cutoff = new Date(Date.now() - TOMBSTONE_TTL_DAYS * 86400000).toISOString();
-  const out = { app: 'finanzas', version: 1, updatedAt: nowISO() };
+  // Se parte del documento remoto para conservar claves que esta versión no conoce (p. ej. una
+  // entidad agregada en una versión más nueva de la app): nunca se descartan datos ajenos.
+  // Un remoto viejo sin alguna entidad (p. ej. sin 'loans') se fusiona como lista vacía.
+  const out = { ...(doc || {}), app: 'finanzas', version: 1, updatedAt: nowISO() };
   let pushed = 0;
   let changed = !doc;
 

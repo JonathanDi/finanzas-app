@@ -1,7 +1,7 @@
 // Motor de reglas de alertas. Funciones puras: recibe el resumen del mes (analytics.monthSummary)
 // y devuelve alertas concretas y accionables. Ver contrato en ARCHITECTURE.md.
 
-import { TX, DEFAULT_SETTINGS, monthKey } from './model.js';
+import { TX, LOAN, DEFAULT_SETTINGS, monthKey } from './model.js';
 import { money, moneyShort, pct, monthLabel, dateLabel, daysInMonth } from './format.js';
 import { previousMonth } from './analytics.js';
 
@@ -13,10 +13,13 @@ const SPIKE_RATIO = 1.5;             // +50 % vs. el mes anterior al mismo día
 const SPIKE_MIN_DELTA = 100_000;
 const LARGE_MIN_HISTORY = 3;         // movimientos previos necesarios para hablar de "mediana"
 const MAX_LARGE_ALERTS = 2;
+const LOAN_DUE_WARN_DAYS = 5;        // cuota de préstamo a ≤5 días → warning
+const LOAN_DUE_INFO_DAYS = 15;       // a ≤15 días → info
 
 const ROUTES = {
   budget: '#/presupuesto',
   wishlist: '#/deseos',
+  loans: '#/prestamos',
   movements: '#/movimientos',
   category: (id) => `#/movimientos?cat=${encodeURIComponent(id)}`,
 };
@@ -48,11 +51,12 @@ const listNames = (items, max = 3) => {
  * @param {object[]} [args.wishlist]
  * @param {object} [args.settings] Settings (DEFAULT_SETTINGS mezclado con lo guardado)
  * @param {string} [args.today] 'YYYY-MM-DD' (aceptado por contrato; la posición en el mes ya viene en `summary`)
+ * @param {object[]} [args.loanStatuses] resultado de analytics.loanStatus (calculado con el mismo `today`)
  * @returns {{id:string, level:'danger'|'warning'|'info'|'success', icon:string, title:string,
  *   message:string, categoryId?:string, action?:{label:string, href:string}}[]}
  *   ordenadas danger > warning > info > success, máximo 12.
  */
-export function computeAlerts({ summary, prevSummary, transactions = [], wishlist = [], settings = {} } = {}) {
+export function computeAlerts({ summary, prevSummary, transactions = [], wishlist = [], settings = {}, loanStatuses = [] } = {}) {
   if (!summary || !summary.month) return [];
   const cfg = { ...DEFAULT_SETTINGS, ...settings };
   const ctx = {
@@ -60,6 +64,7 @@ export function computeAlerts({ summary, prevSummary, transactions = [], wishlis
     prev: prevSummary || null,
     txs: (transactions || []).filter((tx) => tx && !tx.deleted),
     wishlist: (wishlist || []).filter((w) => w && !w.deleted && w.status === 'pending'),
+    loans: (loanStatuses || []).filter((l) => l && !l.deleted && l.status !== 'paid'),
     warnPct: ratio(cfg.warnPct, 80),
     savingsGoal: ratio(cfg.savingsGoalPct, 20),
     largeMultiplier: Number(cfg.largeExpenseMultiplier) || 3,
@@ -74,6 +79,7 @@ export function computeAlerts({ summary, prevSummary, transactions = [], wishlis
     ...incomeAlerts(ctx),
     ...spikeAlerts(ctx),
     ...wishlistAlerts(ctx),
+    ...loanAlerts(ctx),
   ];
   return alerts
     .map((a, i) => ({ a, i }))
@@ -144,15 +150,23 @@ function totalAlerts({ s, prev }) {
       });
     }
     if (s.remainingBudget > 0 && s.daysRemaining > 0) {
-      // Lo libre descuenta los fijos presupuestados que aún no se han pagado (cuota, inglés…).
-      const hasPendingFixed = s.pendingFixed > 0;
-      const freePerDay = Math.max(0, s.remainingBudget - (s.pendingFixed || 0)) / s.daysRemaining;
+      // Lo libre descuenta los fijos presupuestados que aún no se han pagado (cuota, inglés…)
+      // y las cuotas de préstamos pendientes del mes.
+      const fixed = s.pendingFixed || 0;
+      const loanDue = s.pendingLoanPayments || 0;
+      const hasPendingFixed = fixed + loanDue > 0;
+      const freePerDay = Math.max(0, s.remainingBudget - fixed - loanDue) / s.daysRemaining;
+      const parts = [
+        fixed > 0 ? `${money(fixed)} son fijos` : '',
+        loanDue > 0 ? `${money(loanDue)} cuotas de préstamos` : '',
+      ].filter(Boolean).join(' y ');
       const fixedNote = hasPendingFixed
-        ? ` De eso, ${money(s.pendingFixed)} son fijos aún por pagar: lo libre es ${money(freePerDay)}/día.`
+        ? ` De eso, ${parts} aún por pagar: lo libre es ${money(freePerDay)}/día.`
         : '';
       let title = `Puedes gastar ${moneyShort(s.dailyAllowance)}/día`;
       if (hasPendingFixed) {
-        title = freePerDay > 0 ? `Puedes gastar ${moneyShort(freePerDay)}/día libres` : 'Lo que queda ya está comprometido en fijos';
+        title = freePerDay > 0 ? `Puedes gastar ${moneyShort(freePerDay)}/día libres`
+          : `Lo que queda ya está comprometido en ${loanDue > 0 && fixed === 0 ? 'cuotas de préstamos' : 'fijos'}`;
       }
       out.push({
         id: `allowance:${s.month}`, level: 'info', icon: '💵', action, title,
@@ -308,6 +322,76 @@ function wishlistAlerts({ s, wishlist }) {
       message: `Con lo ahorrado${available > 0 ? ` y el excedente del mes (${money(available)})` : ''} te alcanza para `
         + `${listNames(ready.map((w) => `${w.name} (${moneyShort(w.price)})`))}.`,
     });
+  }
+  return out;
+}
+
+/** Cuándo vence una cuota, en palabras: "hoy", "mañana", "en 3 días", "hace 2 días". */
+function dueWhen(days) {
+  if (days === 0) return 'hoy';
+  if (days === 1) return 'mañana';
+  if (days > 1) return `en ${days} días`;
+  return days === -1 ? 'ayer' : `hace ${-days} días`;
+}
+
+/**
+ * Préstamos (solo activos): fecha límite vencida, cuota próxima o atrasada, y préstamos ya saldados
+ * que conviene marcar como pagados. Los préstamos recibidos y hechos usan textos distintos.
+ */
+function loanAlerts({ loans }) {
+  const out = [];
+  const action = (label = 'Ver préstamos') => ({ label, href: ROUTES.loans });
+  for (const l of loans) {
+    const received = l.direction !== LOAN.GIVEN;
+    const who = l.person || (received ? 'alguien' : 'Alguien');
+
+    if (l.balance <= 0) {
+      out.push({
+        id: `loan-done:${l.id}`, level: 'success', icon: '🎉', action: action('Marcar como pagado'),
+        title: received ? `Terminaste de pagarle a ${who}` : `${who} ya te pagó todo`,
+        message: `${received ? 'Pagaste' : 'Recibiste'} ${money(l.paid)} en ${l.paymentsCount} `
+          + `${l.paymentsCount === 1 ? 'pago' : 'pagos'}. Márcalo como pagado para archivarlo.`,
+      });
+      continue;
+    }
+
+    if (l.overdue) {
+      out.push(received
+        ? {
+          id: `loan-overdue:${l.id}`, level: 'danger', icon: '⏰', action: action('Registrar pago'),
+          title: `Préstamo de ${who} vencido`,
+          message: `La fecha límite era el ${dateLabel(l.dueDate)} y aún le debes ${money(l.balance)}. `
+            + 'Paga o acuerda una nueva fecha y actualízala en el préstamo.',
+        }
+        : {
+          id: `loan-overdue:${l.id}`, level: 'info', icon: '🤝', action: action(),
+          title: `${who} te debe ${moneyShort(l.balance)}`,
+          message: `La fecha acordada era el ${dateLabel(l.dueDate)} y aún te debe ${money(l.balance)} `
+            + `de ${money(l.totalToPay)}. Recuérdale o registra el abono cuando te pague.`,
+        });
+      continue;
+    }
+
+    const pending = l.installmentPendingThisMonth;
+    if (!(pending > 0) || !l.nextDueDate || l.daysToDue > LOAN_DUE_INFO_DAYS) continue;
+    const id = `loan-due:${l.id}:${monthKey(l.nextDueDate)}`;
+    const when = dueWhen(l.daysToDue);
+    const late = l.daysToDue < 0;
+    if (received) {
+      const left = l.balance - pending;
+      out.push({
+        id, level: l.daysToDue <= LOAN_DUE_WARN_DAYS ? 'warning' : 'info', icon: '🏦', action: action('Registrar pago'),
+        title: late ? `Cuota atrasada a ${who}: ${moneyShort(pending)}` : `Cuota a ${who} ${when}: ${moneyShort(pending)}`,
+        message: `${late ? `Venció ${when} (${dateLabel(l.nextDueDate)})` : `Vence el ${dateLabel(l.nextDueDate)}`}: `
+          + `paga ${money(pending)}. ${left > 0 ? `Después te quedarán ${money(left)} por pagar.` : 'Con este pago terminas el préstamo.'}`,
+      });
+    } else if (l.daysToDue <= LOAN_DUE_WARN_DAYS) {
+      out.push({
+        id, level: 'info', icon: '🤝', action: action('Registrar abono'),
+        title: `${who} debería pagarte ${moneyShort(pending)} ${when}`,
+        message: `Cuota del ${dateLabel(l.nextDueDate)}. Aún te debe ${money(l.balance)} en total.`,
+      });
+    }
   }
   return out;
 }

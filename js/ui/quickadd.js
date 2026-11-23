@@ -2,11 +2,14 @@
 
 import * as store from '../store.js';
 import { parseQuickEntry, suggestCategory } from '../categorizer.js';
-import { TX, createTransaction, validateTransaction, todayStr } from '../model.js';
-import { esc, number } from '../format.js';
+import { TX, LOAN, LOAN_CATEGORY, createTransaction, validateTransaction, todayStr } from '../model.js';
+import { loanStatus } from '../analytics.js';
+import { esc, number, money } from '../format.js';
 import { openSheet, closeSheet, sheetHeader, toast, confirmDialog, parseMoney, bindMoneyInput } from './components.js';
 
 const FALLBACK_CAT = { [TX.EXPENSE]: 'otros', [TX.INCOME]: 'otros-ingresos' };
+// Categoría de pago → dirección del préstamo que se puede vincular ('pago-prestamo' → recibidos).
+const LOAN_DIRECTION_BY_CAT = Object.fromEntries(Object.entries(LOAN_CATEGORY).map(([dir, cat]) => [cat, dir]));
 
 function yesterdayStr() {
   const d = new Date();
@@ -27,7 +30,8 @@ function sortedCategories(data, type) {
  * @param {object} opts
  * @param {object} opts.data  datos cargados por app.js
  * @param {object} [opts.tx]  movimiento a editar
- * @param {object} [opts.prefill] {type, amount, description, categoryId, date}
+ * @param {object} [opts.prefill] {type, amount, description, categoryId, date, loanId}
+ *   (p. ej. "Lo compré" en Deseos o "Registrar pago" en Préstamos)
  */
 export function openQuickAdd({ data, tx = null, prefill = {} }) {
   const editing = !!tx;
@@ -40,7 +44,11 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     suggestedId: null,
     amountAuto: false,
     parsedDesc: init.description || '',
+    loanId: init.loanId || null,
+    loanTouched: !!init.loanId,
   };
+  // Préstamos que se pueden vincular (con saldo), según la categoría elegida.
+  const loans = loanStatus({ loans: data.loans || [], transactions: data.transactions, today: todayStr() });
 
   const root = openSheet(`
     ${sheetHeader(editing ? 'Editar movimiento' : 'Nuevo movimiento')}
@@ -63,6 +71,10 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
         <span class="field-label" id="qa-cat-label">Categoría</span>
         <div class="chips cat-chips" role="group" aria-labelledby="qa-cat-label"></div>
       </div>
+      <label class="field" data-loan-field style="display:none">
+        <span>Préstamo (opcional)</span>
+        <select id="qa-loan" class="input"></select>
+      </label>
       <div class="field">
         <span class="field-label">Fecha</span>
         <div class="chips">
@@ -84,6 +96,8 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   const dateEl = root.querySelector('#qa-date');
   const chipsEl = root.querySelector('.cat-chips');
   const errorsEl = root.querySelector('.errors');
+  const loanField = root.querySelector('[data-loan-field]');
+  const loanSel = root.querySelector('#qa-loan');
   bindMoneyInput(amountEl);
 
   function paintType() {
@@ -97,6 +111,23 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
         <span aria-hidden="true">${esc(c.icon)}</span>${esc(c.name)}
         ${c.id === st.suggestedId && !st.manualCat ? '<span class="sug">sugerido</span>' : ''}
       </button>`).join('');
+    paintLoan();
+  }
+
+  /** Selector de préstamo: solo con 'pago-prestamo' / 'cobro-prestamo' y préstamos de esa dirección. */
+  function paintLoan() {
+    const dir = LOAN_DIRECTION_BY_CAT[st.categoryId];
+    const opts = dir
+      ? loans.filter((l) => l.direction === dir && (l.id === st.loanId || (l.status !== 'paid' && l.balance > 0)))
+      : [];
+    if (!opts.length && !(dir && st.loanId)) { loanField.style.display = 'none'; return; }
+    // Con un único préstamo posible se vincula solo (el usuario puede desvincularlo).
+    if (!st.loanId && !st.loanTouched && !editing && opts.length === 1) st.loanId = opts[0].id;
+    const owes = dir === LOAN.RECEIVED ? 'debes' : 'te debe';
+    loanSel.innerHTML = '<option value="">Sin vincular</option>'
+      + opts.map((l) => `<option value="${esc(l.id)}" ${l.id === st.loanId ? 'selected' : ''}>${esc(l.person)} · ${owes} ${esc(money(l.balance))}</option>`).join('')
+      + (st.loanId && !opts.some((l) => l.id === st.loanId) ? `<option value="${esc(st.loanId)}" selected>Préstamo eliminado</option>` : '');
+    loanField.style.display = '';
   }
 
   function paintDate() {
@@ -146,6 +177,8 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
       date: dateEl.value,
       categoryId: st.categoryId || FALLBACK_CAT[st.type],
       description,
+      // El vínculo solo tiene sentido en las categorías de préstamos.
+      loanId: LOAN_DIRECTION_BY_CAT[st.categoryId] ? st.loanId : null,
     });
   }
 
@@ -162,7 +195,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     if (!another) { closeSheet(); return; }
     amountEl.value = '';
     descEl.value = '';
-    Object.assign(st, { categoryId: null, manualCat: false, suggestedId: null, amountAuto: false, parsedDesc: '' });
+    Object.assign(st, { categoryId: null, manualCat: false, suggestedId: null, amountAuto: false, parsedDesc: '', loanId: null, loanTouched: false });
     paintChips();
     amountEl.focus();
   }
@@ -180,6 +213,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     st.manualCat = true;
     paintChips();
   });
+  loanSel.addEventListener('change', () => { st.loanId = loanSel.value || null; st.loanTouched = true; });
   root.querySelector('[data-date="today"]').addEventListener('click', () => { dateEl.value = todayStr(); paintDate(); });
   root.querySelector('[data-date="yesterday"]').addEventListener('click', () => { dateEl.value = yesterdayStr(); paintDate(); });
   dateEl.addEventListener('change', paintDate);
@@ -196,9 +230,12 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   });
 
   // Si viene prellenado sin categoría (p. ej. desde un deseo comprado), sugerir una.
+  // Con categoría y loanId (pago de préstamo) queda todo fijado.
   if (!editing && init.description && !st.categoryId) onDescription();
   paintType();
   paintChips();
   paintDate();
+  // Una categoría preseleccionada puede quedar fuera de la vista de los chips: mostrarla.
+  if (st.categoryId) chipsEl.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' });
   (editing ? descEl : amountEl).focus();
 }
