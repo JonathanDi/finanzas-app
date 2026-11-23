@@ -294,7 +294,7 @@ test('wishlistPlan', () => {
 test('computeAlerts: fixture pequeño', () => {
   const alerts = computeAlerts({ summary: small(), transactions: smallTx, wishlist: [], settings: DEFAULT_SETTINGS, today: TODAY });
   assertDeep(alerts.map((a) => a.id), [
-    'over:a:2026-11', 'total-over:2026-11', 'pace:d:2026-11', 'allowance:2026-11', 'no-income:2026-11',
+    'over:a:2026-11', 'total-over:2026-11', 'pace:d:2026-11', 'no-income:2026-11',
   ]);
   const pace = alerts.find((a) => a.id === 'pace:d:2026-11');
   assert(pace.message.includes('/día'), 'pace sugiere tope diario');
@@ -309,10 +309,10 @@ test('computeAlerts: fixture realista de noviembre', () => {
   assertDeep(ids, [
     'over:almuerzos:2026-11', 'total-over:2026-11',
     'unbudgeted:2026-11', 'large:fx-34',
-    'allowance:2026-11', 'no-income:2026-11', 'spike:ropa:2026-11', 'spike:almuerzos:2026-11', 'wish-noprice',
+    'no-income:2026-11', 'spike:ropa:2026-11', 'spike:almuerzos:2026-11', 'wish-noprice',
   ]);
   const levels = alerts.map((a) => a.level);
-  assertDeep(levels, ['danger', 'danger', 'warning', 'warning', 'info', 'info', 'info', 'info', 'info']);
+  assertDeep(levels, ['danger', 'danger', 'warning', 'warning', 'info', 'info', 'info', 'info']);
   assert(alerts.every((a) => a.title && a.message && a.icon), 'todas tienen título, mensaje e ícono');
 });
 
@@ -502,8 +502,9 @@ test('computeAlerts: préstamos', () => {
   assert(alerts.filter((a) => a.id.startsWith('loan-')).every((a) => a.action.href === '#/prestamos'), 'acción a #/prestamos');
 
   const s = monthSummary({ transactions: smallTx, budgets: smallBudgets, categories: smallCategories, month: MONTH, today: TODAY, loans: [loan({ installmentAmount: 60000 })] });
-  const allowance = computeAlerts({ summary: s, settings: DEFAULT_SETTINGS }).find((a) => a.id === 'allowance:2026-11');
-  assert(allowance.message.includes('cuotas de préstamos'), allowance.message);
+  // La alerta de "libre por día" se retiró (Inicio muestra "Por pagar este mes"); el dato sigue en el resumen.
+  assert(!computeAlerts({ summary: s, settings: DEFAULT_SETTINGS }).some((a) => a.id.startsWith('allowance:')), 'sin alerta allowance');
+  assert(s.pendingLoanPayments > 0, 'la cuota pendiente sigue en el resumen');
 });
 
 // ---------- planes de ahorro de deseos ----------

@@ -127,7 +127,7 @@ function categoryAlerts({ s, warnPct }) {
   return out;
 }
 
-/** Total del mes vs. presupuesto total, y cupo diario restante. */
+/** Total del mes vs. presupuesto total (proyección en el mes en curso, cierre en meses pasados). */
 function totalAlerts({ s, prev }) {
   if (!(s.budgetTotal > 0)) return [];
   const out = [];
@@ -151,30 +151,7 @@ function totalAlerts({ s, prev }) {
           + `(margen ${money(-over)}).${prevNote}`,
       });
     }
-    if (s.remainingBudget > 0 && s.daysRemaining > 0) {
-      // Lo libre descuenta los fijos presupuestados que aún no se han pagado (cuota, inglés…)
-      // y las cuotas de préstamos pendientes del mes.
-      const fixed = s.pendingFixed || 0;
-      const loanDue = s.pendingLoanPayments || 0;
-      const hasPendingFixed = fixed + loanDue > 0;
-      const freePerDay = Math.max(0, s.remainingBudget - fixed - loanDue) / s.daysRemaining;
-      const parts = [
-        fixed > 0 ? `${money(fixed)} son fijos` : '',
-        loanDue > 0 ? `${money(loanDue)} cuotas de préstamos` : '',
-      ].filter(Boolean).join(' y ');
-      const fixedNote = hasPendingFixed
-        ? ` De eso, ${parts} aún por pagar: lo libre es ${money(freePerDay)}/día.`
-        : '';
-      let title = `Puedes gastar ${moneyShort(s.dailyAllowance)}/día`;
-      if (hasPendingFixed) {
-        title = freePerDay > 0 ? `Puedes gastar ${moneyShort(freePerDay)}/día libres`
-          : `Lo que queda ya está comprometido en ${loanDue > 0 && fixed === 0 ? 'cuotas de préstamos' : 'fijos'}`;
-      }
-      out.push({
-        id: `allowance:${s.month}`, level: 'info', icon: '💵', action, title,
-        message: `Te quedan ${money(s.remainingBudget)} para ${s.daysRemaining} días → ${money(s.dailyAllowance)}/día.${fixedNote}`,
-      });
-    }
+    // (La alerta de "libre por día" se retiró: Inicio muestra "Por pagar este mes" en su lugar.)
   } else if (s.daysElapsed > 0) {
     const over = s.expense - s.budgetTotal;
     out.push(over > 0

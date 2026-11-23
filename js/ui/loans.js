@@ -6,14 +6,16 @@ import { LOAN, LOAN_CATEGORY, TX, createLoan, validateLoan, todayStr } from '../
 import { loanStatus, loansSummary } from '../analytics.js';
 import { esc, money, moneyShort, pct, dateLabel } from '../format.js';
 import {
-  emptyState, meter, openSheet, closeSheet, sheetHeader, toast, confirmDialog,
+  viewHead, emptyState, meter, openSheet, closeSheet, sheetHeader, toast, confirmDialog,
   moneyInputHtml, bindMoneyInput, parseMoney, txItem,
 } from './components.js';
 
 const DIRECTION = {
   [LOAN.RECEIVED]: { badge: 'Me prestó', owes: 'Debes', pay: 'Registrar pago', who: '¿Quién te prestó?', amount: 'Monto recibido' },
-  [LOAN.GIVEN]: { badge: 'Le presté', owes: 'Te debe', pay: 'Registrar abono recibido', who: '¿A quién le prestaste?', amount: 'Monto prestado' },
+  [LOAN.GIVEN]: { badge: 'Le presté', owes: 'Te debe', pay: 'Registrar abono', who: '¿A quién le prestaste?', amount: 'Monto prestado' },
 };
+const PENCIL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z"/></svg>';
+const TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>';
 // Desplegables abiertos (historial de pagos y lista de pagados): se conservan entre renders.
 const openHistory = new Set();
 let closedOpen = false;
@@ -44,10 +46,7 @@ export function render(el, ctx) {
 
   // Envoltura propia: #view persiste entre renders y no debe acumular listeners.
   el.innerHTML = `<div class="loans-view">
-    <div class="view-head">
-      <h1>Préstamos</h1>
-      ${statuses.length ? '<button type="button" class="btn primary" data-new>+ Registrar préstamo</button>' : ''}
-    </div>
+    ${viewHead('Préstamos', statuses.length ? '<button type="button" class="btn primary small" data-new>+ Nuevo</button>' : '')}
     ${statuses.length ? `${summaryTiles(sum)}
       ${active.length
     ? `<div class="loan-grid">${active.map((l) => card(l, ctx)).join('')}</div>`
@@ -56,8 +55,7 @@ export function render(el, ctx) {
         <summary class="section-title">Pagados (${closed.length})</summary>
         <div class="loan-grid">${closed.map((l) => card(l, ctx)).join('')}</div>
       </details>` : ''}
-      <p class="hint" style="margin-top:16px">Recibir un préstamo no cuenta como ingreso ni prestar como gasto: es deuda.
-        Solo los pagos se registran como movimientos (categorías “Pago de préstamos” y “Cobro de préstamos”).</p>`
+      <p class="hint page-hint">Un préstamo no es ingreso ni gasto: solo sus pagos se registran como movimientos.</p>`
     : `<div class="card">${emptyState('🤝', 'No tienes préstamos registrados. Registra el dinero que te prestaron (o que prestaste) y lleva la cuenta de cada pago.',
       '<button type="button" class="btn primary" data-new>Registrar préstamo</button>')}</div>`}
     </div>`;
@@ -86,10 +84,10 @@ function summaryTiles(sum) {
   const tile = (label, value, sub, cls = '') => `<div class="kpi ${cls}"><div class="label">${esc(label)}</div>
     <div class="value">${esc(value)}</div><div class="sub">${sub}</div></div>`;
   const next = sum.nextPayment;
-  return `<section class="kpis three" aria-label="Resumen de préstamos">
-    ${tile('Debes', money(sum.owed), next ? `Próxima cuota ${esc(moneyShort(next.amount))} · ${esc(dateLabel(next.date))}` : 'Préstamos que te hicieron', 'hero')}
-    ${tile('Te deben', money(sum.owedToMe), 'Préstamos que hiciste')}
-    ${tile('Cuotas pendientes este mes', money(sum.pendingInstallmentsThisMonth), sum.pendingInstallmentsThisMonth > 0 ? 'Se reservan en “Libre por día”' : 'Al día este mes')}
+  return `<section class="kpis loans-kpis" aria-label="Resumen de préstamos">
+    ${tile('Debes', money(sum.owed), next ? `Próxima cuota ${esc(moneyShort(next.amount))} · ${esc(dateLabel(next.date))}` : 'Sin cuotas próximas', 'wide')}
+    ${tile('Te deben', moneyShort(sum.owedToMe), 'Lo que prestaste')}
+    ${tile('Cuotas del mes', moneyShort(sum.pendingInstallmentsThisMonth), sum.pendingInstallmentsThisMonth > 0 ? 'Por pagar' : '✓ Al día')}
   </section>`;
 }
 
@@ -120,34 +118,35 @@ function card(l, ctx) {
 
   return `<article class="card loan-card ${done ? 'done' : ''}">
     <div class="wish-top">
-      <div>
+      <div class="wish-title">
         <div class="wish-name">${esc(l.person)}</div>
-        <span class="small muted">${esc(money(l.principal))} · ${esc(dateLabel(l.date))}</span>
+        <span class="loan-badges">
+          <span class="loan-badge ${esc(l.direction)}">${esc(d.badge)}</span>
+          ${l.overdue ? '<span class="status-tag over">Vencido</span>' : ''}
+          ${!done && settled ? '<span class="status-tag good">Saldado</span>' : ''}
+        </span>
       </div>
-      <span class="loan-badges">
-        ${l.overdue ? '<span class="status-tag over">Vencido</span>' : ''}
-        ${!done && settled ? '<span class="status-tag good">Saldado</span>' : ''}
-        <span class="loan-badge ${esc(l.direction)}">${esc(d.badge)}</span>
-      </span>
+      <div class="wish-top-end">
+        <button type="button" class="icon-btn quiet" data-loan="${id}" data-act="edit" aria-label="Editar préstamo de ${esc(l.person)}" title="Editar">${PENCIL}</button>
+        <button type="button" class="icon-btn quiet danger" data-loan="${id}" data-act="delete" aria-label="Eliminar préstamo de ${esc(l.person)}" title="Eliminar">${TRASH}</button>
+      </div>
     </div>
-    <div>
-      <div class="small muted">${done ? 'Pagado' : esc(d.owes)}</div>
-      <div class="loan-balance num">${esc(money(done ? l.paid : l.balance))}</div>
+    <div class="wish-amounts">
+      <span class="loan-balance"><small>${done ? 'Pagado' : esc(d.owes)}</small>${esc(money(done ? l.paid : l.balance))}</span>
+      <span class="small muted">${esc(pct(l.progress))} de ${esc(moneyShort(l.totalToPay))}</span>
     </div>
     ${meter(l.progress, l.progress >= 1 ? 'good' : l.overdue ? 'over' : 'ok', `Pagado ${pct(l.progress)}`)}
-    <div class="small muted">Pagado ${esc(money(l.paid))} de ${esc(money(l.totalToPay))} · ${esc(pct(l.progress))}${interest > 0 ? ` · incluye ${esc(moneyShort(interest))} de intereses` : ''}</div>
+    <div class="small muted">Prestado ${esc(money(l.principal))} el ${esc(dateLabel(l.date))}${interest > 0 ? ` · ${esc(moneyShort(interest))} de intereses` : ''}</div>
     ${nextLine}
     ${left}
     ${l.dueDate && !done && l.paymentDay ? `<p class="small muted">Fecha límite: ${esc(dateLabel(l.dueDate))} ${esc(l.dueDate.slice(0, 4))}</p>` : ''}
     ${l.notes ? `<p class="small">${esc(l.notes)}</p>` : ''}
     ${history}
-    <div class="btn-row">
+    <div class="card-actions">
       ${!done && !settled ? `<button type="button" class="btn small primary" data-loan="${id}" data-act="pay">${esc(d.pay)}</button>` : ''}
-      <button type="button" class="btn small" data-loan="${id}" data-act="edit">Editar</button>
       ${done
-    ? `<button type="button" class="btn small ghost" data-loan="${id}" data-act="reopen">Reabrir</button>`
-    : `<button type="button" class="btn small ${settled ? 'primary' : 'ghost'}" data-loan="${id}" data-act="paid">Marcar como pagado</button>`}
-      <button type="button" class="btn small ghost danger" data-loan="${id}" data-act="delete" aria-label="Eliminar préstamo de ${esc(l.person)}">Eliminar</button>
+    ? `<button type="button" class="btn small" data-loan="${id}" data-act="reopen">Reabrir</button>`
+    : `<button type="button" class="btn small ${settled ? 'primary' : 'ghost'}" data-loan="${id}" data-act="paid">Marcar pagado</button>`}
     </div>
   </article>`;
 }
@@ -221,14 +220,14 @@ function editSheet(item) {
       <div class="form-grid cols-2">
         <label class="field"><span>Cuota mensual (opcional)</span>${moneyInputHtml({ name: 'installmentAmount', value: l.installmentAmount })}</label>
         <label class="field"><span>Día de pago (opcional)</span>
-          <input class="input num" type="number" name="paymentDay" min="1" max="31" step="1" inputmode="numeric" value="${l.paymentDay ?? ''}" placeholder="ej. 15"></label>
+          <input class="input num" type="number" name="paymentDay" min="1" max="31" step="1" inputmode="numeric" pattern="[0-9]*" value="${l.paymentDay ?? ''}" placeholder="ej. 15"></label>
       </div>
       <label class="field"><span>Notas</span><textarea class="input" name="notes" placeholder="ej. sin intereses, le pago por Nequi">${esc(l.notes)}</textarea></label>
       <p class="hint" data-label="rule">${esc(ruleHint(direction))}</p>
       <p class="errors" role="alert"></p>
-      <div class="btn-row end">
-        ${item ? '<button type="button" class="btn danger" data-delete>Eliminar</button>' : ''}
-        <button type="submit" class="btn primary">Guardar</button>
+      <div class="btn-row end sheet-actions">
+        ${item ? '<button type="button" class="btn ghost danger" data-delete>Eliminar</button>' : ''}
+        <button type="submit" class="btn primary grow">Guardar</button>
       </div>
     </form>`);
 

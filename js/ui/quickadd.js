@@ -59,7 +59,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
       </div>
       <div class="amount-wrap">
         <label for="qa-amount" class="cur">$</label>
-        <input id="qa-amount" class="amount-input" type="text" inputmode="numeric" autocomplete="off"
+        <input id="qa-amount" class="amount-input" type="text" inputmode="numeric" pattern="[0-9.]*" autocomplete="off"
           enterkeyhint="next" placeholder="0" aria-label="Monto" value="${init.amount ? number(init.amount) : ''}">
       </div>
       <label class="field">
@@ -77,16 +77,16 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
       </label>
       <div class="field">
         <span class="field-label">Fecha</span>
-        <div class="chips">
+        <div class="chips date-chips">
           <button type="button" class="chip" data-date="today">Hoy</button>
           <button type="button" class="chip" data-date="yesterday">Ayer</button>
-          <input id="qa-date" class="input" type="date" aria-label="Fecha" style="width:auto;flex:1" value="${esc(init.date || todayStr())}">
+          <input id="qa-date" class="input date-input" type="date" aria-label="Fecha" value="${esc(init.date || todayStr())}">
         </div>
       </div>
       <p class="errors" role="alert"></p>
-      <div class="btn-row end">
-        ${editing ? '<button type="button" class="btn danger" data-delete>Eliminar</button>' : '<button type="button" class="btn" data-another>Agregar otro</button>'}
-        <button type="submit" class="btn primary" style="flex:1;max-width:220px">Guardar</button>
+      <div class="btn-row end sheet-actions">
+        ${editing ? '<button type="button" class="btn ghost danger" data-delete>Eliminar</button>' : '<button type="button" class="btn" data-another>Guardar y otro</button>'}
+        <button type="submit" class="btn primary grow">Guardar</button>
       </div>
     </form>`);
 

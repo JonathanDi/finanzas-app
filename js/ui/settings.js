@@ -5,7 +5,7 @@ import * as sync from '../sync.js';
 import { TX, createCategory, todayStr } from '../model.js';
 import { esc, number } from '../format.js';
 import {
-  toast, confirmDialog, download, transactionsCsv, moneyInputHtml, bindMoneyInput, parseMoney, autoSave,
+  viewHead, toast, confirmDialog, download, transactionsCsv, moneyInputHtml, bindMoneyInput, parseMoney, autoSave,
 } from './components.js';
 
 const THEMES = { auto: 'Automático', light: 'Claro', dark: 'Oscuro' };
@@ -48,15 +48,14 @@ export function pickAndImport() {
 export function render(el, ctx) {
   const s = ctx.settings;
   el.innerHTML = `
-    <div class="view-head"><h1>Ajustes</h1></div>
-    <div class="dash">
-      <div class="stack span-6">
-        ${loansLinkCard(ctx)}
+    ${viewHead('Ajustes')}
+    <div class="dash settings-view">
+      <div class="span-6">
         ${syncCard(s)}
         ${prefsCard(s)}
         ${backupCard()}
       </div>
-      <div class="stack span-6">
+      <div class="span-6">
         ${categoriesCard(ctx)}
       </div>
     </div>`;
@@ -69,53 +68,41 @@ export function render(el, ctx) {
   if (ctx.params.get('s') === 'sync') el.querySelector('#sync').scrollIntoView({ block: 'start' });
 }
 
-/* ---------- Préstamos (acceso desde el celular, donde no están en la barra inferior) ---------- */
-
-function loansLinkCard(ctx) {
-  const n = ctx.loans.filter((l) => l.status !== 'paid').length;
-  return `<section class="card">
-    <a class="loan-link" href="#/prestamos">
-      <span class="cat-icon" aria-hidden="true">🏦</span>
-      <strong>Préstamos</strong>
-      <span class="go">Ver →</span>
-      <span class="small muted">${n ? `${n} ${n === 1 ? 'préstamo activo' : 'préstamos activos'}` : 'Lleva la cuenta de lo que debes y te deben'}</span>
-    </a>
-  </section>`;
-}
-
 /* ---------- Sincronización ---------- */
 
 function syncCard(s) {
-  return `<section class="card" id="sync" aria-labelledby="sync-title">
-    <div class="card-head"><h2 id="sync-title">Sincronización entre dispositivos</h2></div>
-    <p class="card-sub">Tus datos se guardan en un archivo JSON dentro de un repositorio <strong>privado</strong> de GitHub. Sin configurar, la app funciona solo en este dispositivo.</p>
+  return `<h2 class="section-title" id="sync-title">Sincronización</h2>
+  <section class="card group" id="sync" aria-labelledby="sync-title">
+    <p class="card-sub">Guarda tus datos en un repositorio <strong>privado</strong> de GitHub para usarlos en el PC y el celular.</p>
     <form class="form-grid" data-sync-form autocomplete="off">
-      <label class="field"><span>Repositorio privado (usuario/repo)</span>
-        <input class="input" name="repo" value="${esc(s.syncRepo || '')}" placeholder="usuario/finanzas-data" spellcheck="false" autocapitalize="off" data-focus-key="sync-repo"></label>
-      <label class="field"><span>Token de GitHub (fine-grained)</span>
-        <span style="display:flex;gap:6px">
-          <input class="input" name="token" type="password" autocomplete="off" value="${esc(s.syncToken || '')}" placeholder="github_pat_…" spellcheck="false" autocapitalize="off" data-focus-key="sync-token">
+      <label class="field"><span>Repositorio (usuario/repo)</span>
+        <input class="input" name="repo" value="${esc(s.syncRepo || '')}" placeholder="usuario/finanzas-data" spellcheck="false" autocapitalize="off" autocorrect="off" data-focus-key="sync-repo"></label>
+      <label class="field"><span>Token de GitHub</span>
+        <span class="input-with-btn">
+          <input class="input" name="token" type="password" autocomplete="off" value="${esc(s.syncToken || '')}" placeholder="github_pat_…" spellcheck="false" autocapitalize="off" autocorrect="off" data-focus-key="sync-token">
           <button type="button" class="btn" data-toggle-token aria-pressed="false">Mostrar</button>
         </span></label>
-      <details>
-        <summary class="small muted">Avanzado</summary>
+      <details class="disclosure">
+        <summary>Avanzado</summary>
         <label class="field" style="margin-top:8px"><span>Archivo dentro del repositorio</span>
-          <input class="input" name="path" value="${esc(s.syncPath || 'finanzas.json')}" spellcheck="false" data-focus-key="sync-path"></label>
+          <input class="input" name="path" value="${esc(s.syncPath || 'finanzas.json')}" spellcheck="false" autocapitalize="off" data-focus-key="sync-path"></label>
       </details>
-      <p class="small" data-sync-status aria-live="polite"></p>
-      <div class="btn-row">
-        <button type="submit" class="btn primary">Guardar y sincronizar</button>
-        <button type="button" class="btn" data-test>Probar conexión</button>
+      <p class="small sync-state" data-sync-status aria-live="polite"></p>
+      <div class="btn-row sync-actions">
+        <button type="submit" class="btn primary grow">Guardar y sincronizar</button>
+        <button type="button" class="btn" data-test>Probar</button>
         <button type="button" class="btn" data-sync-now>Sincronizar ahora</button>
       </div>
     </form>
-    <h3 style="margin-top:16px">Cómo configurarla (una vez)</h3>
-    <ol class="steps" style="margin-top:8px">
-      <li>En GitHub crea un repositorio <strong>privado</strong> llamado <code>finanzas-data</code> (vacío).</li>
-      <li>Crea un token <em>fine-grained</em> (Settings → Developer settings → Personal access tokens) con acceso <strong>solo a ese repositorio</strong> y permiso <strong>Contents: Read and write</strong>.</li>
-      <li>Pega el repositorio y el token aquí, en cada dispositivo (PC y celular), y toca “Guardar y sincronizar”.</li>
-    </ol>
-    <p class="hint" style="margin-top:8px">El token se queda solo en este dispositivo y no se incluye en los respaldos. Guía completa: <a href="docs/SYNC.md" target="_blank" rel="noopener">docs/SYNC.md</a>.</p>
+    <details class="disclosure">
+      <summary>Cómo configurarla</summary>
+      <ol class="steps">
+        <li>En GitHub crea un repositorio <strong>privado</strong> llamado <code>finanzas-data</code> (vacío).</li>
+        <li>Crea un token <em>fine-grained</em> (Settings → Developer settings → Personal access tokens) con acceso <strong>solo a ese repositorio</strong> y permiso <strong>Contents: Read and write</strong>.</li>
+        <li>Pega el repositorio y el token aquí, en cada dispositivo, y toca “Guardar y sincronizar”.</li>
+      </ol>
+      <p class="hint">El token se queda en este dispositivo y no va en los respaldos. Guía: <a href="docs/SYNC.md" target="_blank" rel="noopener">docs/SYNC.md</a>.</p>
+    </details>
   </section>`;
 }
 
@@ -183,20 +170,18 @@ function bindSync(el, s) {
 /* ---------- Preferencias ---------- */
 
 function prefsCard(s) {
-  return `<section class="card" aria-labelledby="prefs-title">
-    <h2 id="prefs-title">Preferencias</h2>
-    <div class="form-grid cols-2" style="margin-top:12px">
-      <label class="field"><span>Ingreso mensual esperado</span>
-        ${moneyInputHtml({ name: 'monthlyIncomeExpected', value: s.monthlyIncomeExpected, attrs: 'data-pref data-focus-key="pref-income"' })}</label>
-      <label class="field"><span>Meta de ahorro (% del ingreso)</span>
-        <input class="input num" type="number" min="0" max="100" step="1" name="savingsGoalPct" value="${esc(s.savingsGoalPct)}" data-pref data-focus-key="pref-goal"></label>
-      <label class="field"><span>Avisar cuando una categoría llegue al (%)</span>
-        <input class="input num" type="number" min="1" max="100" step="1" name="warnPct" value="${esc(s.warnPct)}" data-pref data-focus-key="pref-warn"></label>
-      <div class="field"><span class="field-label" id="theme-label">Tema</span>
-        <div class="seg" role="group" aria-labelledby="theme-label">
-          ${Object.entries(THEMES).map(([k, v]) => `<button type="button" data-theme-opt="${k}" aria-pressed="${(s.theme || 'auto') === k}">${v}</button>`).join('')}
-        </div></div>
-    </div>
+  return `<h2 class="section-title" id="prefs-title">Preferencias</h2>
+  <section class="card group" aria-labelledby="prefs-title">
+    <label class="set-row"><span>Ingreso mensual esperado</span>
+      ${moneyInputHtml({ name: 'monthlyIncomeExpected', value: s.monthlyIncomeExpected, attrs: 'data-pref data-focus-key="pref-income"' })}</label>
+    <label class="set-row"><span>Meta de ahorro <small>% del ingreso</small></span>
+      <input class="input num" type="number" inputmode="numeric" pattern="[0-9]*" min="0" max="100" step="1" name="savingsGoalPct" value="${esc(s.savingsGoalPct)}" data-pref data-focus-key="pref-goal"></label>
+    <label class="set-row"><span>Avisar al llegar al <small>% de una categoría</small></span>
+      <input class="input num" type="number" inputmode="numeric" pattern="[0-9]*" min="1" max="100" step="1" name="warnPct" value="${esc(s.warnPct)}" data-pref data-focus-key="pref-warn"></label>
+    <div class="set-row"><span id="theme-label">Tema</span>
+      <div class="seg seg-sm" role="group" aria-labelledby="theme-label">
+        ${Object.entries(THEMES).map(([k, v]) => `<button type="button" data-theme-opt="${k}" aria-pressed="${(s.theme || 'auto') === k}">${v}</button>`).join('')}
+      </div></div>
   </section>`;
 }
 
@@ -218,16 +203,15 @@ function bindPrefs(el) {
 function categoriesCard(ctx) {
   const group = (type, title) => {
     const cats = ctx.categories.filter((c) => c.type === type);
-    return `<h3 class="section-title">${title}</h3>
-      <div>${cats.map(categoryEditor).join('')}</div>
-      <button type="button" class="btn small" data-add-cat="${type}" style="margin-top:8px">+ Nueva categoría</button>`;
+    return `<h2 class="section-title">${title}</h2>
+      <section class="card group cat-group">
+        ${cats.map(categoryEditor).join('')}
+        <button type="button" class="list-add" data-add-cat="${type}">+ Nueva categoría</button>
+      </section>`;
   };
-  return `<section class="card" aria-labelledby="cats-title">
-    <h2 id="cats-title">Categorías</h2>
-    <p class="hint" style="margin-top:4px">Las palabras clave ayudan a sugerir la categoría al escribir la descripción. Los cambios se guardan solos.</p>
-    ${group(TX.EXPENSE, 'Gastos')}
-    ${group(TX.INCOME, 'Ingresos')}
-  </section>`;
+  return `${group(TX.EXPENSE, 'Categorías de gasto')}
+    ${group(TX.INCOME, 'Categorías de ingreso')}
+    <p class="hint group-hint">Las palabras clave sugieren la categoría al escribir. Todo se guarda solo.</p>`;
 }
 
 function categoryEditor(c) {
@@ -235,23 +219,23 @@ function categoryEditor(c) {
   return `<details class="cat-edit" data-cat-id="${esc(c.id)}" ${openCats.has(c.id) ? 'open' : ''}>
     <summary>
       <span class="cat-icon" style="background:color-mix(in srgb, ${esc(c.color)} 18%, transparent)" aria-hidden="true">${esc(c.icon)}</span>
-      <span>${esc(c.name)}</span>
+      <span class="cat-edit-name">${esc(c.name)}</span>
       <span class="tags">${c.shared ? '<span class="status-tag">compartido</span>' : ''}${c.fixed ? '<span class="status-tag">fijo</span>' : ''}</span>
     </summary>
     <form class="form-grid">
-      <div style="display:grid;grid-template-columns:64px 1fr 52px;gap:8px;align-items:end">
+      <div class="cat-edit-grid">
         <label class="field"><span>Ícono</span><input class="input" name="icon" value="${esc(c.icon)}" maxlength="4" style="text-align:center" data-focus-key="${esc(k)}:icon"></label>
         <label class="field"><span>Nombre</span><input class="input" name="name" value="${esc(c.name)}" required data-focus-key="${esc(k)}:name"></label>
         <label class="field"><span>Color</span><input class="swatch-input" type="color" name="color" value="${esc(c.color)}"></label>
       </div>
       <label class="field"><span>Palabras clave (separadas por coma)</span>
         <input class="input" name="keywords" value="${esc((c.keywords || []).join(', '))}" data-focus-key="${esc(k)}:kw"></label>
-      <div style="display:flex;flex-wrap:wrap;gap:4px 20px">
+      <div class="check-row">
         <label class="check"><input type="checkbox" name="shared" ${c.shared ? 'checked' : ''}> Gasto compartido</label>
         <label class="check"><input type="checkbox" name="fixed" ${c.fixed ? 'checked' : ''}> Costo fijo</label>
       </div>
       <div class="btn-row end">
-        <button type="button" class="btn danger small" data-del-cat>Eliminar</button>
+        <button type="button" class="btn ghost danger small" data-del-cat>Eliminar</button>
         <button type="submit" class="btn primary small">Guardar</button>
       </div>
     </form>
@@ -313,20 +297,19 @@ function bindCategories(el, ctx) {
 /* ---------- Respaldo ---------- */
 
 function backupCard() {
-  return `<section class="card" aria-labelledby="backup-title">
-    <h2 id="backup-title">Respaldo y datos</h2>
-    <p class="card-sub" style="margin-top:4px">Exporta todo a un archivo, o importa un respaldo / tus datos iniciales (JSON).</p>
+  return `<h2 class="section-title" id="backup-title">Respaldo y datos</h2>
+  <section class="card group" aria-labelledby="backup-title">
     <div class="btn-row">
-      <button type="button" class="btn" data-export-json>Exportar JSON</button>
-      <button type="button" class="btn" data-export-csv>Exportar CSV</button>
+      <button type="button" class="btn grow" data-export-json>Exportar JSON</button>
+      <button type="button" class="btn grow" data-export-csv>Exportar CSV</button>
     </div>
-    <div class="form-grid cols-2" style="margin-top:12px;align-items:end">
+    <div class="import-row">
       <label class="field"><span>Al importar</span>
         <select class="input" name="importMode">
-          <option value="merge">Combinar (gana lo más reciente)</option>
+          <option value="merge">Combinar</option>
           <option value="replace">Reemplazar todo</option>
         </select></label>
-      <label class="btn primary" style="cursor:pointer">Importar JSON…
+      <label class="btn primary">Importar JSON…
         <input type="file" accept="application/json,.json" class="visually-hidden" data-import-file></label>
     </div>
   </section>`;

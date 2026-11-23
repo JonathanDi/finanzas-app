@@ -6,7 +6,7 @@ import { createWishItem, validateWishItem } from '../model.js';
 import { wishlistPlan, averageMonthlyNet, wishPlan, wishPlansSummary } from '../analytics.js';
 import { esc, money, moneyShort, monthLabel, pct, addMonths, number, MONTHS_SHORT } from '../format.js';
 import {
-  emptyState, meter, openSheet, closeSheet, sheetHeader, toast, confirmDialog,
+  viewHead, emptyState, meter, openSheet, closeSheet, sheetHeader, toast, confirmDialog,
   moneyInputHtml, bindMoneyInput, parseMoney,
 } from './components.js';
 
@@ -20,14 +20,16 @@ const MAX_PLAN_MONTHS = 600;
 /** 'YYYY-MM' → 'dic 2026' */
 const mShort = (m) => `${MONTHS_SHORT[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
 const TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>';
+const PENCIL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z"/></svg>';
+const LINK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>';
 
 /** Capacidad mensual: ahorro real promedio (3 meses) o, si no hay, el ahorro planeado. */
 function savingsCapacity(ctx) {
   const avg = averageMonthlyNet({ transactions: ctx.transactions, endMonth: ctx.thisMonth, months: 3 });
-  if (avg > 0) return { value: avg, source: 'tu ahorro promedio de los últimos 3 meses' };
+  if (avg > 0) return { value: avg, source: 'tu ahorro promedio de los últimos 3 meses', short: 'Promedio últimos 3 meses' };
   const income = Number(ctx.settings.monthlyIncomeExpected) || 0;
   const budget = ctx.budgets.filter((b) => b.month === ctx.thisMonth).reduce((n, b) => n + b.amount, 0);
-  if (income > budget) return { value: income - budget, source: 'tu ahorro planeado (ingreso esperado − presupuesto)' };
+  if (income > budget) return { value: income - budget, source: 'tu ahorro planeado (ingreso esperado − presupuesto)', short: 'Ingreso esperado − presupuesto' };
   return { value: 0, source: null, avg };
 }
 
@@ -41,18 +43,12 @@ export function render(el, ctx) {
 
   // Envoltura propia: #view persiste entre renders y no debe acumular listeners.
   el.innerHTML = `<div class="wish-view">
-    <div class="view-head">
-      <h1>Deseos</h1>
-      <button type="button" class="btn primary" data-new>+ Agregar deseo</button>
-    </div>
-    ${plan.length ? `<section class="card" style="margin-bottom:12px">
-      <div class="kv"><span>Te falta ahorrar</span><strong class="num">${esc(money(pendingTotal))}</strong></div>
-      ${unpriced ? `<div class="kv"><span>Sin precio</span><span class="no-price">${unpriced} ${unpriced === 1 ? 'deseo' : 'deseos'}</span></div>` : ''}
-      <div class="kv"><span>Capacidad de ahorro mensual</span><strong class="num">${cap.value > 0 ? esc(money(cap.value)) : '—'}</strong></div>
-      ${plansMonthly > 0 ? `<div class="kv"><span>Ahorro planeado para deseos (este mes)</span><strong class="num">${esc(money(plansMonthly))}</strong></div>` : ''}
-      <p class="hint" style="margin-top:6px">${cap.source
-    ? `Calculada con ${esc(cap.source)}.`
-    : `Tu neto promedio es ${esc(money(cap.avg))}/mes: registra ingresos o define tu ingreso esperado en Presupuesto para estimar plazos.`}</p>
+    ${viewHead('Deseos', '<button type="button" class="btn primary small" data-new>+ Agregar</button>')}
+    ${plan.length ? `<section class="kpis two" aria-label="Resumen de deseos">
+      <div class="kpi"><div class="label">Te falta ahorrar</div><div class="value">${esc(moneyShort(pendingTotal))}</div>
+        <div class="sub">${unpriced ? `<span class="no-price">${unpriced} sin precio</span>` : `${plan.length} ${plan.length === 1 ? 'deseo' : 'deseos'}`}</div></div>
+      <div class="kpi"><div class="label">Puedes ahorrar</div><div class="value">${cap.value > 0 ? `${esc(moneyShort(cap.value))}<small>/mes</small>` : '—'}</div>
+        <div class="sub">${plansMonthly > 0 ? `${esc(moneyShort(plansMonthly))} en planes este mes` : (cap.source ? esc(cap.short) : 'Define tu ingreso esperado')}</div></div>
     </section>` : ''}
     ${plan.length
     ? `<div class="wish-grid">${plan.map((w) => card(w, ctx)).join('')}</div>`
@@ -126,33 +122,36 @@ function card(w, ctx) {
   const p = wishPlan({ item: w, today: ctx.today });
   const hasPlan = !done && w.price > 0 && p.active;
   const id = esc(w.id);
+  const canSave = !done && w.price > 0;
   return `<article class="card wish-card ${done ? 'done' : ''}">
     <div class="wish-top">
-      <div>
+      <div class="wish-title">
         <div class="wish-name">${esc(w.name)}</div>
-        ${done ? `<span class="muted small">${esc(STATUS[w.status])}</span>` : ''}
+        ${done ? `<span class="muted small">${esc(STATUS[w.status])}</span>` : `<span class="prio p${w.priority}">${esc(PRIORITY[w.priority] || 'Media')}</span>`}
       </div>
       <div class="wish-top-end">
-        <span class="prio p${w.priority}">${esc(PRIORITY[w.priority] || 'Media')}</span>
-        <button type="button" class="icon-btn wish-del" data-wish="${id}" data-act="delete" aria-label="Eliminar ${esc(w.name)}" title="Eliminar">${TRASH}</button>
+        ${safeLink ? `<a class="icon-btn quiet" href="${esc(safeLink)}" target="_blank" rel="noopener noreferrer" aria-label="Abrir enlace de ${esc(w.name)}" title="Ver enlace">${LINK}</a>` : ''}
+        <button type="button" class="icon-btn quiet" data-wish="${id}" data-act="edit" aria-label="Editar ${esc(w.name)}" title="Editar">${PENCIL}</button>
+        <button type="button" class="icon-btn quiet danger" data-wish="${id}" data-act="delete" aria-label="Eliminar ${esc(w.name)}" title="Eliminar">${TRASH}</button>
       </div>
     </div>
     ${w.price
-    ? `<div class="wish-price num">${esc(money(w.price))}</div>
-       ${done ? '' : `${meter(ratio, ratio >= 1 ? 'good' : 'ok', `Ahorrado ${pct(ratio)}`)}
-       <div class="small muted">Ahorrado ${esc(moneyShort(w.savedAmount))} · ${esc(pct(Math.min(1, ratio)))}</div>`}`
-    : `<button type="button" class="btn small no-price" data-wish="${id}" data-act="edit">Ponle precio</button>`}
+    ? `<div class="wish-amounts">
+        <span class="wish-price">${esc(money(w.price))}</span>
+        ${done ? '' : `<span class="small muted">Ahorrado ${esc(moneyShort(w.savedAmount))} · ${esc(pct(Math.min(1, ratio)))}</span>`}
+      </div>
+      ${done ? '' : meter(ratio, ratio >= 1 ? 'good' : 'ok', `Ahorrado ${pct(ratio)}`)}`
+    : ''}
     ${hasPlan ? planBlock(w, p) : planLine(w)}
     ${w.targetDate ? `<div class="small muted">Meta: ${esc(w.targetDate)}</div>` : ''}
-    ${w.notes ? `<p class="small">${esc(w.notes)}</p>` : ''}
-    <div class="btn-row">
-      <button type="button" class="btn small" data-wish="${id}" data-act="edit">Editar</button>
-      ${!done && w.price > 0 ? `<button type="button" class="btn small" data-wish="${id}" data-act="deposit">Abonar</button>
-      <button type="button" class="btn small" data-wish="${id}" data-act="plan">${hasPlan ? 'Plan de ahorro' : 'Crear plan'}</button>` : ''}
+    ${w.notes ? `<p class="small muted">${esc(w.notes)}</p>` : ''}
+    <div class="card-actions">
+      ${!done && !w.price ? `<button type="button" class="btn small primary" data-wish="${id}" data-act="edit">Ponle precio</button>` : ''}
+      ${canSave ? `<button type="button" class="btn small primary" data-wish="${id}" data-act="deposit">Abonar</button>
+      <button type="button" class="btn small" data-wish="${id}" data-act="plan">${hasPlan ? 'Plan' : 'Crear plan'}</button>` : ''}
       ${done
-    ? `<button type="button" class="btn small ghost" data-wish="${id}" data-act="reopen">Volver a pendiente</button>`
-    : `<button type="button" class="btn small" data-wish="${id}" data-act="bought">Lo compré</button>`}
-      ${safeLink ? `<a class="btn small ghost" href="${esc(safeLink)}" target="_blank" rel="noopener noreferrer">Ver enlace ↗</a>` : ''}
+    ? `<button type="button" class="btn small" data-wish="${id}" data-act="reopen">Volver a pendiente</button>`
+    : `<button type="button" class="btn small ghost" data-wish="${id}" data-act="bought">Lo compré</button>`}
     </div>
   </article>`;
 }
@@ -193,9 +192,9 @@ function editSheet(item) {
       <label class="field"><span>Enlace (opcional)</span><input class="input" type="url" name="link" value="${esc(w.link)}" placeholder="https://"></label>
       <label class="field"><span>Notas</span><textarea class="input" name="notes">${esc(w.notes)}</textarea></label>
       <p class="errors" role="alert"></p>
-      <div class="btn-row end">
-        ${item ? '<button type="button" class="btn danger" data-delete>Eliminar</button>' : ''}
-        <button type="submit" class="btn primary">Guardar</button>
+      <div class="btn-row end sheet-actions">
+        ${item ? '<button type="button" class="btn ghost danger" data-delete>Eliminar</button>' : ''}
+        <button type="submit" class="btn primary grow">Guardar</button>
       </div>
     </form>`);
 
@@ -248,11 +247,11 @@ function depositSheet(item, ctx) {
   const root = openSheet(`
     ${sheetHeader(`Abonar a ${item.name}`)}
     <form class="form-grid" novalidate>
-      <p class="muted small">Llevas ${esc(money(item.savedAmount))} de ${esc(money(item.price))}. Abonar solo aparta dinero para este deseo: no registra un gasto.</p>
+      <p class="muted small">Llevas ${esc(money(item.savedAmount))} de ${esc(money(item.price))}. Solo aparta dinero: no registra un gasto.</p>
       <label class="field"><span>¿Cuánto apartas?</span>${moneyInputHtml({ name: 'amount' })}</label>
       ${chips.length ? `<div class="chips">${chips.map((c) => `<button type="button" class="chip" data-amount="${c.value}">${esc(c.label)}</button>`).join('')}</div>` : ''}
       <p class="errors" role="alert"></p>
-      <div class="btn-row end"><button type="submit" class="btn primary">Abonar</button></div>
+      <div class="btn-row end sheet-actions"><button type="submit" class="btn primary grow">Abonar</button></div>
     </form>`);
   const form = root.querySelector('form');
   const input = form.elements.amount;
@@ -291,8 +290,14 @@ function planSheet(item, ctx) {
   const root = openSheet(`
     ${sheetHeader('Plan de ahorro')}
     <form class="form-grid plan-form" novalidate>
-      <p class="muted small"><strong>${esc(item.name)}</strong> · precio ${esc(money(item.price))} · ahorrado ${esc(money(item.savedAmount))} ·
-        te falta <strong>${esc(money(remaining))}</strong></p>
+      <div class="plan-summary">
+        <strong>${esc(item.name)}</strong>
+        <dl class="kv-list compact">
+          <div class="kv"><dt>Precio</dt><dd class="num">${esc(money(item.price))}</dd></div>
+          <div class="kv"><dt>Ahorrado</dt><dd class="num">${esc(money(item.savedAmount))}</dd></div>
+          <div class="kv total"><dt>Te falta</dt><dd class="num">${esc(money(remaining))}</dd></div>
+        </dl>
+      </div>
       <div class="form-grid cols-2">
         <label class="field"><span>Ahorro mensual</span>${moneyInputHtml({ name: 'monthly', value: monthly })}</label>
         <label class="field"><span>Meses</span><input class="input num" type="number" inputmode="numeric" min="1" max="${MAX_PLAN_MONTHS}" step="1" name="months" value="${monthsFor(monthly)}" placeholder="0"></label>
@@ -302,9 +307,9 @@ function planSheet(item, ctx) {
       ${current.active ? '<p class="hint">Al guardar, el plan se recalcula desde el mes de inicio con lo que llevas ahorrado hoy.</p>' : ''}
       <div class="plan-result" aria-live="polite"></div>
       <p class="errors" role="alert"></p>
-      <div class="btn-row end">
-        ${current.active ? '<button type="button" class="btn danger" data-remove-plan>Quitar plan</button>' : ''}
-        <button type="submit" class="btn primary">Guardar plan</button>
+      <div class="btn-row end sheet-actions">
+        ${current.active ? '<button type="button" class="btn ghost danger" data-remove-plan>Quitar plan</button>' : ''}
+        <button type="submit" class="btn primary grow">Guardar plan</button>
       </div>
     </form>`);
 

@@ -1,6 +1,6 @@
 // Piezas de UI reutilizables: hojas (dialog), confirmación, toasts, inputs de dinero, descargas.
 
-import { esc, money, number, monthLabel, dateLabel, pct } from '../format.js';
+import { esc, money, number, monthLabel, dateLabel, pct, MONTHS_SHORT } from '../format.js';
 import { TX } from '../model.js';
 
 /* ---------- Dinero ---------- */
@@ -88,12 +88,43 @@ export function moneyInputHtml({ name, value = 0, label, attrs = '' }) {
 
 const sheetEl = () => document.getElementById('sheet');
 
+/**
+ * Con el teclado abierto (iOS) la hoja se ajusta al área visible: se levanta sobre el teclado y su
+ * alto máximo es el del viewport visual, así la barra de acciones (fija abajo) siempre queda a la vista.
+ */
+function fitToKeyboard(dlg) {
+  const vv = window.visualViewport;
+  if (!vv) return () => {};
+  const fit = () => {
+    const hidden = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
+    dlg.style.setProperty('--kb', `${Math.round(hidden)}px`);
+    dlg.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+  };
+  fit();
+  vv.addEventListener('resize', fit);
+  vv.addEventListener('scroll', fit);
+  return () => {
+    vv.removeEventListener('resize', fit);
+    vv.removeEventListener('scroll', fit);
+    dlg.style.removeProperty('--kb');
+    dlg.style.removeProperty('--vvh');
+  };
+}
+
 /** Abre la hoja con el HTML dado; devuelve el contenedor interno. onClose se llama al cerrar. */
 export function openSheet(html, { onClose } = {}) {
   const dlg = sheetEl();
   dlg.innerHTML = `<div class="sheet-grip" aria-hidden="true"></div><div class="sheet-inner">${html}</div>`;
+  dlg._unfit?.();
+  dlg._unfit = fitToKeyboard(dlg);
   // El evento close es asíncrono: si ya se reabrió con otro contenido, no hay nada que limpiar.
-  dlg.onclose = () => { if (dlg.open) return; dlg.innerHTML = ''; onClose?.(); };
+  dlg.onclose = () => {
+    if (dlg.open) return;
+    dlg._unfit?.();
+    dlg._unfit = null;
+    dlg.innerHTML = '';
+    onClose?.();
+  };
   dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };   // clic en el fondo
   const inner = dlg.querySelector('.sheet-inner');
   inner.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) dlg.close(); });
@@ -109,7 +140,7 @@ export function closeSheet() {
 export const sheetHeader = (title) => `
   <div class="sheet-head">
     <h2 id="sheet-title">${esc(title)}</h2>
-    <button type="button" class="icon-btn" data-close aria-label="Cerrar">✕</button>
+    <button type="button" class="icon-btn sheet-close" data-close aria-label="Cerrar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
   </div>`;
 
 /** Confirmación accesible. Resuelve true/false. */
@@ -118,7 +149,7 @@ export function confirmDialog({ title, message = '', ok = 'Aceptar', cancel = 'C
   dlg.innerHTML = `<div class="sheet-inner">
       <h2 id="confirm-title">${esc(title)}</h2>
       ${message ? `<p class="muted">${esc(message)}</p>` : ''}
-      <div class="btn-row end">
+      <div class="btn-row end confirm-actions">
         <button type="button" class="btn ghost" value="no">${esc(cancel)}</button>
         <button type="button" class="btn ${danger ? 'danger' : 'primary'}" value="yes">${esc(ok)}</button>
       </div></div>`;
@@ -158,11 +189,19 @@ export function toast(message, { actionLabel, onAction, duration = 5000 } = {}) 
 
 export function monthNav(month, maxMonth) {
   return `<div class="month-nav" role="group" aria-label="Mes">
-    <button type="button" data-month-step="-1" aria-label="Mes anterior">‹</button>
-    <span class="label" aria-live="polite">${esc(monthLabel(month))}</span>
-    <button type="button" data-month-step="1" aria-label="Mes siguiente" ${month >= maxMonth ? 'disabled' : ''}>›</button>
+    <button type="button" data-month-step="-1" aria-label="Mes anterior"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
+    <span class="label" aria-live="polite" data-short="${esc(`${MONTHS_SHORT[Number(month.slice(5, 7)) - 1]} ${month.slice(0, 4)}`)}">${esc(monthLabel(month))}</span>
+    <button type="button" data-month-step="1" aria-label="Mes siguiente" ${month >= maxMonth ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
   </div>`;
 }
+
+/** Encabezado de vista: título grande y, a la derecha, el selector de mes o una acción. */
+export function viewHead(title, side = '') {
+  return `<header class="view-head"><h1>${esc(title)}</h1>${side}</header>`;
+}
+
+/** Ícono de flecha para filas navegables. */
+export const CHEVRON = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
 
 export function emptyState(icon, text, extra = '') {
   return `<div class="empty"><span class="big" aria-hidden="true">${icon}</span><p>${esc(text)}</p>${extra}</div>`;

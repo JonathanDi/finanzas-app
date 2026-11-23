@@ -199,7 +199,7 @@ computeAlerts({summary, prevSummary, transactions, wishlist, settings, today, lo
 //   loan-overdue:{id}          danger: fecha límite vencida con saldo (recibido) · info "X te debe $Y" (hecho)
 //   loan-due:{id}:{YYYY-MM}    cuota pendiente a ≤5 días o atrasada → warning; a ≤15 días → info (hechos: info a ≤5 días)
 //   loan-done:{id}             success: saldo 0 pero sigue activo → sugerir "Marcar como pagado"
-//   allowance:{mes}            el "libre por día" descuenta también pendingLoanPayments
+//   (la alerta allowance:{mes} de "libre por día" se retiró; monthSummary conserva dailyAllowance/freeDailyAllowance)
 // Deseos con plan (requiere `today`):
 //   wish-plan-behind:{id}      info: lo ahorrado va más de una cuota por debajo de lo esperado
 ```
@@ -213,13 +213,22 @@ normalize(text) → string // minúsculas, sin tildes, sin números
 ```
 
 ## UX
-- **Celular** (<768px): navegación inferior, botón flotante “+”, hoja de captura rápida
-  (monto grande con teclado numérico, descripción con sugerencia de categoría, chips de categoría,
-  gasto/ingreso, fecha = hoy). Inicio: disponible del mes, barra de ritmo, alertas, top categorías.
-  Préstamos no ocupa pestaña inferior (siguen 5): se llega desde la tarjeta "Préstamos" de Inicio y desde Ajustes.
+- **Celular** (<1024px, diseñado para iPhone 13 Pro 390×844): barra de pestañas inferior (Inicio, Movimientos,
+  Presupuesto, Deseos, **Más** → `#/mas` con Préstamos, Análisis y Ajustes; "Más" queda activo en esas rutas),
+  botón flotante “+”, hoja de captura rápida (monto grande con teclado numérico, descripción con sugerencia de
+  categoría, chips de categoría, gasto/ingreso, fecha = hoy). Áreas seguras con `env(safe-area-inset-*)`,
+  campos ≥16px (iOS no hace zoom), áreas táctiles ≥44px, sin desplazamiento horizontal de la página (tablas
+  anchas como el mapa categoría×mes se desplazan dentro de su contenedor).
+- **Inicio**: Balance del mes (ingresos − gastos), Presupuesto (gastado de presupuestado, barra con la marca del
+  día y proyección al cierre), Por pagar este mes (`pendingFixed + pendingLoanPayments`, desplegable con la lista:
+  fijos con presupuesto > gastado y cuotas `installmentPendingThisMonth` de préstamos recibidos; la parte de
+  "Pago de préstamos" ya cubierta por las cuotas no se repite, así la lista suma el total), Ahorro vs. meta y
+  Deudas (solo con préstamos recibidos activos). Alertas: las 3 más graves + "Ver todas (N)". Categorías: 6 + "Ver todas".
+- **Hojas** (`dialog.sheet`): encabezado y barra de acciones (`.sheet-actions`) fijos y cuerpo con desplazamiento;
+  con teclado, `components.fitToKeyboard` ajusta la hoja al `visualViewport` (variables `--kb` y `--vvh`).
 - **PC** (≥1024px): barra lateral, dashboard en grilla con más gráficas (diario acumulado vs
   presupuesto, donut por categoría, tendencia 6 meses, matriz categoría×mes, patrón por día de semana).
-- Vistas: `#/` Inicio · `#/movimientos` · `#/presupuesto` · `#/deseos` · `#/prestamos` · `#/analisis` · `#/ajustes`.
+- Vistas: `#/` Inicio · `#/movimientos` · `#/presupuesto` · `#/deseos` · `#/prestamos` · `#/analisis` · `#/ajustes` · `#/mas` (menú "Más" del celular).
 - Registro rápido (`openQuickAdd({data, tx?, prefill?})`): `prefill` = `{type, amount, description, categoryId, date, loanId}`
   (lo usan "Lo compré" en Deseos y "Registrar pago" en Préstamos). Con la categoría `pago-prestamo`/`cobro-prestamo`
   aparece un selector opcional de préstamo (`loanId`); editar un movimiento conserva su `loanId`.

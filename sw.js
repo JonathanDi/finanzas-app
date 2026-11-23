@@ -1,7 +1,7 @@
 // Service worker: cache-first para el shell de la app. Los datos nunca se precachean
 // (data/seed.json es opcional y va directo a la red); la API de GitHub (otro origen) no se toca.
 
-const VERSION = 'v3';
+const VERSION = 'v4';
 const CACHE = `finanzas-shell-${VERSION}`;
 
 const SHELL = [
@@ -33,6 +33,7 @@ const SHELL = [
   './js/ui/analysis.js',
   './js/ui/settings.js',
   './js/ui/quickadd.js',
+  './js/ui/more.js',
 ];
 
 self.addEventListener('install', (event) => {

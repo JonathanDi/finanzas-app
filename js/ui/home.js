@@ -1,15 +1,22 @@
-// Vista Inicio: KPIs del mes, ritmo, alertas, categorías y movimientos recientes.
+// Vista Inicio: indicadores del mes (balance, presupuesto, por pagar, ahorro, deudas), alertas,
+// categorías y movimientos recientes.
 
 import { monthSummary, dailySeries, previousMonth, loanStatus, loansSummary } from '../analytics.js';
 import { computeAlerts } from '../alerts.js';
+import { LOAN, LOAN_CATEGORY, TX } from '../model.js';
 import { esc, money, moneyShort, pct, dateLabel } from '../format.js';
-import { monthNav, emptyState, meter, statusTag, catIcon, txItem, readLocal, writeLocal } from './components.js';
+import { monthNav, viewHead, emptyState, meter, statusTag, catIcon, txItem, readLocal, writeLocal, CHEVRON } from './components.js';
 import { cumulativeChart, donutChart } from './charts.js';
 import { pickAndImport } from './settings.js';
 
 const DISMISSED_KEY = 'finanzas.dismissedAlerts';
 const DONUT_SLICES = 6;
-const RECENT = 6;
+const RECENT = 5;
+const TOP_ALERTS = 3;
+const TOP_CATEGORIES = 6;
+
+// Desplegables abiertos: se conservan entre renders (p. ej. al guardar un movimiento).
+const open = { pending: false, alerts: false, cats: false };
 
 export function summarize(ctx, month = ctx.month) {
   return monthSummary({
@@ -34,28 +41,36 @@ export function render(el, ctx) {
     loanStatuses,
   }).filter((a) => !dismissed.has(a.id));
 
-  el.innerHTML = `
-    <div class="view-head">
-      <h1>Inicio</h1>
-      ${monthNav(ctx.month, ctx.maxMonth)}
-    </div>
-    ${kpis(s, ctx)}
+  el.innerHTML = `<div class="home-view">
+    ${viewHead('Inicio', monthNav(ctx.month, ctx.maxMonth))}
+    ${kpis(s, ctx, loanStatuses)}
     <div class="dash">
       <div class="stack span-7">
-        ${paceCard(s)}
         ${alerts.length ? alertsCard(alerts) : ''}
         ${categoriesCard(s)}
       </div>
       <div class="stack span-5">
-        ${loansCard(loansSummary(loanStatuses))}
         ${ctx.isDesktop ? chartCards(s) : ''}
-        ${recentCard(s, ctx)}
+        ${recentCard(ctx)}
       </div>
-    </div>`;
+    </div>
+  </div>`;
 
-  el.querySelector('.alerts')?.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-dismiss]');
+  const view = el.querySelector('.home-view');
+  view.querySelector('[data-pending]')?.addEventListener('toggle', (e) => { open.pending = e.currentTarget.open; });
+  view.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-dismiss], [data-more], [data-add-income]');
     if (!b) return;
+    if (b.dataset.addIncome !== undefined) { ctx.quickAdd({ prefill: { type: TX.INCOME } }); return; }
+    if (b.dataset.more) {
+      const key = b.dataset.more;
+      open[key] = !open[key];
+      const box = b.closest('section');
+      box.classList.toggle('show-all', open[key]);
+      b.setAttribute('aria-expanded', String(open[key]));
+      b.textContent = open[key] ? 'Ver menos' : b.dataset.label;
+      return;
+    }
     dismissed.add(b.dataset.dismiss);
     writeLocal(DISMISSED_KEY, [...dismissed].slice(-200));
     b.closest('li').remove();
@@ -69,146 +84,194 @@ export function render(el, ctx) {
 
 function onboarding() {
   return `
-    <div class="view-head"><h1>Bienvenido 👋</h1></div>
+    ${viewHead('Bienvenido 👋')}
     <div class="card">
-      ${emptyState('📊', 'Aún no hay datos en este dispositivo. Importa tu respaldo una vez, o conecta la sincronización para traer lo que ya registraste en otro dispositivo.', `
-        <div class="btn-row" style="justify-content:center">
-          <button type="button" class="btn primary" data-import>Importar mis datos (JSON)</button>
+      ${emptyState('📊', 'Aún no hay datos en este dispositivo. Importa tu respaldo o conecta la sincronización.', `
+        <div class="btn-row center">
+          <button type="button" class="btn primary" data-import>Importar datos (JSON)</button>
           <a class="btn" href="#/ajustes?s=sync">Configurar sincronización</a>
         </div>
-        <p class="hint" style="margin-top:16px">También puedes empezar de cero: toca <strong>+</strong> para registrar tu primer gasto.</p>`)}
+        <p class="hint" style="margin-top:16px">O empieza de cero: toca <strong>+</strong> para registrar tu primer gasto.</p>`)}
     </div>`;
 }
 
-function kpis(s, ctx) {
-  const goal = Number(ctx.settings.savingsGoalPct) || 0;
-  const expected = Number(ctx.settings.monthlyIncomeExpected) || 0;
+/* ---------- Indicadores ---------- */
 
-  let allowance;
-  if (!s.budgetTotal) {
-    allowance = kpi('Disponible por día', '—', '<a href="#/presupuesto">Define tu presupuesto</a>', 'hero');
-  } else if (s.remainingBudget < 0) {
-    allowance = kpi('Disponible por día', money(0), `<span class="bad">Excedido por ${esc(money(-s.remainingBudget))}</span>`, 'hero');
-  } else if (!s.daysRemaining) {
-    allowance = kpi('Sobrante del mes', money(s.remainingBudget), 'Mes cerrado', 'hero');
-  } else {
-    // Muestra lo libre de verdad: lo restante menos los fijos que aún falta pagar.
-    const days = `${s.daysRemaining} ${s.daysRemaining === 1 ? 'día' : 'días'}`;
-    const loanDue = s.pendingLoanPayments || 0;
-    const reserved = s.pendingFixed + loanDue;
-    const minus = [
-      s.pendingFixed > 0 ? ` − ${esc(moneyShort(s.pendingFixed))} de fijos por pagar` : '',
-      loanDue > 0 ? ` − ${esc(moneyShort(loanDue))} de cuotas de préstamo pendientes` : '',
-    ].join('');
-    const sub = `${esc(moneyShort(s.remainingBudget))} restantes${minus} · ${days}`;
-    const short = reserved > s.remainingBudget
-      ? `<br><span class="bad">Faltan ${esc(moneyShort(reserved - s.remainingBudget))} para cubrir ${loanDue > 0 ? (s.pendingFixed > 0 ? 'fijos y cuotas' : 'las cuotas') : 'los fijos'}</span>` : '';
-    allowance = kpi('Libre por día', money(s.freeDailyAllowance), sub + short, 'hero');
-  }
-
-  const spentSub = s.isCurrentMonth && s.expense
-    ? `Proyección al cierre ${esc(moneyShort(s.projectedExpense))}`
-    : `${s.byCategory.reduce((n, c) => n + c.count, 0)} gastos`;
-  const budgetSub = s.budgetTotal ? `Usado ${esc(pct(s.budgetUsedPct))}` : 'Sin presupuesto';
-  const incomeSub = expected ? `Esperado ${esc(moneyShort(expected))}` : 'Aún sin ingresos';
-  const savings = s.savingsRate == null
-    ? kpi('Ahorro', '—', 'Registra ingresos para calcularlo')
-    : kpi('Ahorro', pct(s.savingsRate), `<span class="${s.savingsRate * 100 >= goal ? 'good' : 'bad'}">Meta ${goal} %</span>`);
-
-  return `<section class="kpis" aria-label="Indicadores del mes">
-    ${allowance}
-    ${kpi('Gastado', money(s.expense), spentSub)}
-    ${kpi('Presupuesto', money(s.budgetTotal), budgetSub)}
-    ${kpi('Ingresos', money(s.income), s.income ? `Neto ${esc(moneyShort(s.net))}` : incomeSub)}
-    ${savings}
+function kpis(s, ctx, loanStatuses) {
+  const loans = loansSummary(loanStatuses);
+  const debts = loans.owed > 0 ? debtsTile(loans) : '';
+  return `<section class="kpis home-kpis ${debts ? 'has-debts' : ''}" aria-label="Indicadores del mes">
+    ${balanceTile(s)}
+    ${budgetTile(s)}
+    ${pendingTile(s, loanStatuses)}
+    ${savingsTile(s, ctx)}
+    ${debts}
   </section>`;
 }
 
-/** subHtml ya viene escapado. */
-function kpi(label, value, subHtml, cls = '') {
-  return `<div class="kpi ${cls}"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div><div class="sub">${subHtml}</div></div>`;
+/** Balance del mes = ingresos − gastos. */
+function balanceTile(s) {
+  const cls = s.net >= 0 ? 'good' : 'bad';
+  const sub = s.income > 0
+    ? `Entró <strong>${esc(money(s.income))}</strong> · Salió <strong>${esc(money(s.expense))}</strong>`
+    : `Salió <strong>${esc(money(s.expense))}</strong> · <button type="button" class="link-btn" data-add-income>Registra tus ingresos</button>`;
+  return `<div class="kpi hero k-balance">
+    <div class="label">Balance del mes</div>
+    <div class="value hero-value ${cls}">${s.net < 0 ? '−' : ''}${esc(money(Math.abs(s.net)))}</div>
+    <div class="sub">${sub}</div>
+  </div>`;
 }
 
-function paceCard(s) {
+/** Presupuesto: gastado de presupuestado, barra con la marca del día del mes y proyección. */
+function budgetTile(s) {
   if (!s.budgetTotal) {
-    return `<section class="card"><h2>Ritmo del mes</h2>
-      <p class="muted small" style="margin-top:6px">Define un presupuesto para comparar tu gasto con el avance del mes.</p></section>`;
+    return `<a class="kpi k-budget" href="#/presupuesto">
+      <div class="label">Presupuesto</div>
+      <div class="value">—</div>
+      <div class="sub link">Define tu presupuesto ${CHEVRON}</div>
+    </a>`;
   }
   const used = s.expense / s.budgetTotal;
-  // El veredicto usa la proyección (incluye fijos pendientes), no solo lo gastado,
-  // para no contradecir las alertas.
   const projectedOver = s.isCurrentMonth && s.projectedExpense > s.budgetTotal;
-  const cls = used > 1 ? 'over' : (projectedOver || used > s.monthProgress + 0.05) ? 'warn' : 'ok';
-  const verdict = used > 1 ? 'Superaste el presupuesto del mes.'
-    : projectedOver ? `Proyección: cierras en ${moneyShort(s.projectedExpense)}.`
-      : cls === 'warn' ? 'Vas más rápido que el calendario.'
-        : 'Vas a buen ritmo.';
-  return `<section class="card">
-    <div class="card-head"><h2>Ritmo del mes</h2><span class="small ${cls === 'ok' ? 'good' : 'bad'}">${esc(verdict)}</span></div>
-    <div class="pace">
-      <div class="meter ${cls}" role="img" aria-label="Gastado ${esc(pct(used))} del presupuesto con ${esc(pct(s.monthProgress))} del mes transcurrido">
-        <span style="width:${Math.min(100, used * 100).toFixed(1)}%"></span>
-        <i class="marker" style="left:calc(${(s.monthProgress * 100).toFixed(1)}% - 1px)"></i>
-      </div>
+  const cls = used > 1 ? 'over' : (projectedOver || (s.isCurrentMonth && used > s.monthProgress + 0.05)) ? 'warn' : 'ok';
+  const tone = cls === 'over' ? 'bad' : cls === 'warn' ? 'warn' : 'good';
+  let line;
+  if (s.isCurrentMonth) line = `Proyección: ${esc(moneyShort(s.projectedExpense))} al cierre`;
+  else if (s.daysElapsed > 0) line = used > 1 ? `Cerraste ${esc(moneyShort(s.expense - s.budgetTotal))} por encima` : `Te sobraron ${esc(moneyShort(s.budgetTotal - s.expense))}`;
+  else line = 'Mes por empezar';
+  const marker = s.isCurrentMonth
+    ? `<i class="marker" style="left:calc(${(s.monthProgress * 100).toFixed(1)}% - 1px)" title="Hoy"></i>` : '';
+  return `<a class="kpi k-budget" href="#/presupuesto">
+    <div class="label">Presupuesto <span class="label-end">${esc(pct(used))}</span></div>
+    <div class="value">${esc(money(s.expense))} <span class="of">de ${esc(moneyShort(s.budgetTotal))}</span></div>
+    <div class="meter pace ${cls}" role="img" aria-label="Gastado ${esc(pct(used))} del presupuesto${s.isCurrentMonth ? ` con ${esc(pct(s.monthProgress))} del mes transcurrido` : ''}">
+      <span style="width:${Math.min(100, used * 100).toFixed(1)}%"></span>${marker}
     </div>
-    <div class="pace-legend">
-      <span><i style="background:var(--${cls === 'ok' ? 'accent' : cls === 'warn' ? 'warn' : 'danger'})"></i>Gastado ${esc(pct(used))} · ${esc(moneyShort(s.expense))} de ${esc(moneyShort(s.budgetTotal))}</span>
-      <span><i style="background:var(--ink);width:2px"></i>Mes transcurrido ${esc(pct(s.monthProgress))}</span>
-    </div>
-  </section>`;
+    <div class="sub split"><span class="${tone}">${line}</span>${s.isCurrentMonth ? `<span class="muted">Día ${s.daysElapsed} de ${s.daysInMonth}</span>` : ''}</div>
+  </a>`;
+}
+
+/**
+ * Por pagar: fijos presupuestados sin pagar + cuotas de préstamos recibidos pendientes del mes.
+ * La lista suma lo mismo que el total: la parte de "Pago de préstamos" ya cubierta por las cuotas
+ * se muestra como cuotas (por persona) y no dos veces (ver monthSummary.pendingLoanPayments).
+ */
+function pendingItems(s, loanStatuses) {
+  const loanCatId = LOAN_CATEGORY[LOAN.RECEIVED];
+  const loans = s.isCurrentMonth
+    ? loanStatuses.filter((l) => l.direction === LOAN.RECEIVED && l.status !== 'paid' && l.installmentPendingThisMonth > 0)
+    : [];
+  const loanDue = loans.reduce((n, l) => n + l.installmentPendingThisMonth, 0);
+  const items = [];
+  for (const c of s.byCategory) {
+    if (!c.fixed || !(c.budget > c.spent)) continue;
+    let amount = c.budget - c.spent;
+    if (c.categoryId === loanCatId) amount = Math.max(0, amount - loanDue);
+    if (amount > 0) items.push({ icon: c, name: c.name, amount, href: `#/movimientos?cat=${encodeURIComponent(c.categoryId)}` });
+  }
+  for (const l of loans) {
+    items.push({
+      icon: { icon: '🏦', color: '#5c7cfa' }, name: `Cuota a ${l.person}`, amount: l.installmentPendingThisMonth,
+      meta: l.nextDueDate ? dateLabel(l.nextDueDate) : '', href: '#/prestamos',
+    });
+  }
+  return items.sort((a, b) => b.amount - a.amount);
+}
+
+function pendingTile(s, loanStatuses) {
+  const total = (s.pendingFixed || 0) + (s.pendingLoanPayments || 0);
+  const items = pendingItems(s, loanStatuses);
+  const n = items.length;
+  if (!n) {
+    return `<div class="kpi k-pending">
+      <div class="label">Por pagar${s.isCurrentMonth ? ' este mes' : ''}</div>
+      <div class="value">${esc(money(total))}</div>
+      <div class="sub good">✓ Fijos y cuotas al día</div>
+    </div>`;
+  }
+  return `<details class="kpi k-pending" data-pending ${open.pending ? 'open' : ''}>
+    <summary>
+      <span class="label">Por pagar${s.isCurrentMonth ? ' este mes' : ''}</span>
+      <span class="value">${esc(money(total))}</span>
+      <span class="sub link">${n} ${n === 1 ? 'pendiente' : 'pendientes'} <span class="toggle-icon" aria-hidden="true">${CHEVRON}</span></span>
+    </summary>
+    <ul class="pending-list">${items.map((i) => `
+      <li><a href="${esc(i.href)}">
+        ${catIcon(i.icon)}
+        <span class="p-name">${esc(i.name)}${i.meta ? `<small>${esc(i.meta)}</small>` : ''}</span>
+        <span class="num">${esc(money(i.amount))}</span>
+      </a></li>`).join('')}
+    </ul>
+  </details>`;
+}
+
+function savingsTile(s, ctx) {
+  const goal = Number(ctx.settings.savingsGoalPct) || 0;
+  if (s.savingsRate == null) {
+    return `<div class="kpi k-savings">
+      <div class="label">Ahorro</div>
+      <div class="value muted">—</div>
+      <div class="sub">Sin ingresos este mes</div>
+    </div>`;
+  }
+  const ok = s.savingsRate * 100 >= goal;
+  return `<div class="kpi k-savings">
+    <div class="label">Ahorro</div>
+    <div class="value">${esc(pct(s.savingsRate))}</div>
+    <div class="sub ${ok ? 'good' : 'bad'}">${ok ? '▲' : '▼'} Meta ${goal} %</div>
+  </div>`;
+}
+
+function debtsTile(loans) {
+  const next = loans.nextPayment;
+  return `<a class="kpi k-debts" href="#/prestamos">
+    <div class="label">Deudas</div>
+    <div class="value">${esc(moneyShort(loans.owed))}</div>
+    <div class="sub">${next ? `Cuota ${esc(dateLabel(next.date))}` : 'Sin cuota próxima'}</div>
+  </a>`;
+}
+
+/* ---------- Alertas y categorías ---------- */
+
+function moreButton(key, total, shown) {
+  if (total <= shown) return '';
+  const label = `Ver todas (${total})`;
+  return `<button type="button" class="btn ghost small more-btn" data-more="${key}" data-label="${esc(label)}" aria-expanded="${open[key]}">${open[key] ? 'Ver menos' : esc(label)}</button>`;
 }
 
 function alertsCard(alerts) {
-  return `<section class="card" aria-labelledby="alerts-title">
-    <div class="card-head"><h2 id="alerts-title">Alertas</h2><span class="muted small">${alerts.length}</span></div>
-    <ul class="alerts">${alerts.map((a) => `
-      <li class="alert ${esc(a.level)}">
+  return `<section class="card ${open.alerts ? 'show-all' : ''}" aria-labelledby="alerts-title">
+    <div class="card-head"><h2 id="alerts-title">Alertas</h2></div>
+    <ul class="alerts">${alerts.map((a, i) => `
+      <li class="alert ${esc(a.level)} ${i >= TOP_ALERTS ? 'extra' : ''}">
         <span class="a-icon" aria-hidden="true">${esc(a.icon)}</span>
-        <div>
+        <div class="a-body">
           <div class="a-title">${esc(a.title)}</div>
           <div class="a-msg">${esc(a.message)}</div>
-          ${a.action ? `<a class="a-action" href="${esc(a.action.href)}">${esc(a.action.label)} →</a>` : ''}
+          ${a.action ? `<a class="a-action" href="${esc(a.action.href)}">${esc(a.action.label)}</a>` : ''}
         </div>
-        <button type="button" class="dismiss" data-dismiss="${esc(a.id)}" aria-label="Descartar alerta">✕</button>
+        <button type="button" class="dismiss" data-dismiss="${esc(a.id)}" aria-label="Descartar alerta"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></button>
       </li>`).join('')}
     </ul>
-  </section>`;
-}
-
-/** Acceso a Préstamos (en el celular no están en la barra inferior). */
-function loansCard(sum) {
-  let detail = 'Registra lo que te prestaron o prestaste y sus pagos';
-  if (sum.activeCount) {
-    const parts = [];
-    if (sum.owed > 0) parts.push(`Debes ${esc(money(sum.owed))}`);
-    if (sum.nextPayment) parts.push(`próxima cuota ${esc(moneyShort(sum.nextPayment.amount))} el ${esc(dateLabel(sum.nextPayment.date))}`);
-    if (sum.owedToMe > 0) parts.push(`te deben ${esc(money(sum.owedToMe))}`);
-    detail = parts.join(' · ') || 'Préstamos al día';
-  }
-  return `<section class="card" aria-label="Préstamos">
-    <a class="loan-link" href="#/prestamos">
-      <span class="cat-icon" aria-hidden="true">🏦</span>
-      <strong>Préstamos</strong>
-      <span class="go">Ver →</span>
-      <span class="small muted">${detail}</span>
-    </a>
+    ${moreButton('alerts', alerts.length, TOP_ALERTS)}
   </section>`;
 }
 
 function categoriesCard(s) {
   if (!s.byCategory.length) {
-    return `<section class="card"><h2>Categorías</h2>${emptyState('🧾', 'Aún no hay movimientos este mes')}</section>`;
+    return `<section class="card"><div class="card-head"><h2>Categorías</h2></div>${emptyState('🧾', 'Aún no hay movimientos este mes')}</section>`;
   }
-  return `<section class="card" aria-labelledby="cats-title">
-    <div class="card-head"><h2 id="cats-title">Por categoría</h2><a href="#/presupuesto">Presupuesto →</a></div>
-    <ul class="cat-list">${s.byCategory.map((c) => `
-      <li><a class="cat-row" href="#/movimientos?cat=${encodeURIComponent(c.categoryId)}">
+  return `<section class="card ${open.cats ? 'show-all' : ''}" aria-labelledby="cats-title">
+    <div class="card-head"><h2 id="cats-title">Categorías</h2><a href="#/presupuesto">Presupuesto</a></div>
+    <ul class="cat-list">${s.byCategory.map((c, i) => `
+      <li class="${i >= TOP_CATEGORIES ? 'extra' : ''}"><a class="cat-row" href="#/movimientos?cat=${encodeURIComponent(c.categoryId)}">
         ${catIcon(c)}
-        <span class="cat-name">${esc(c.name)}${statusTag(c.status, c.pct)}</span>
+        <span class="cat-name"><span class="nm">${esc(c.name)}</span>${statusTag(c.status === 'unbudgeted' ? '' : c.status, c.pct)}</span>
         <span class="cat-amt"><strong>${esc(moneyShort(c.spent))}</strong>${c.budget ? ` <span class="of">/ ${esc(moneyShort(c.budget))}</span>` : ''}</span>
         ${c.budget ? meter(c.pct, c.status, `${c.name}: ${pct(c.pct)} del presupuesto`) : ''}
       </a></li>`).join('')}
     </ul>
+    ${moreButton('cats', s.byCategory.length, TOP_CATEGORIES)}
   </section>`;
 }
 
@@ -226,7 +289,7 @@ function chartCards(s) {
   return `
     <section class="card">
       <div class="card-head"><h2>Gasto acumulado</h2></div>
-      <div class="legend"><span><i style="background:var(--s1)"></i>Real</span>${s.budgetTotal ? '<span><i style="background:var(--ideal)"></i>Ritmo ideal del presupuesto</span>' : ''}</div>
+      <div class="legend"><span><i style="background:var(--s1)"></i>Real</span>${s.budgetTotal ? '<span><i style="background:var(--ideal)"></i>Ritmo ideal</span>' : ''}</div>
       <div class="chart-box short"><canvas id="chart-cum" role="img" aria-label="Gasto acumulado por día frente al ritmo ideal"></canvas></div>
     </section>
     <section class="card">
@@ -240,13 +303,13 @@ function chartCards(s) {
     </section>`;
 }
 
-function recentCard(s, ctx) {
+function recentCard(ctx) {
   const recent = ctx.transactions
     .filter((t) => t.date.startsWith(ctx.month))
     .sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt).localeCompare(String(a.createdAt)))
     .slice(0, RECENT);
   return `<section class="card" aria-labelledby="recent-title">
-    <div class="card-head"><h2 id="recent-title">Recientes</h2><a href="#/movimientos">Ver todos →</a></div>
+    <div class="card-head"><h2 id="recent-title">Recientes</h2><a href="#/movimientos">Ver todos</a></div>
     ${recent.length
     ? `<ul class="tx-list">${recent.map((t) => txItem(t, ctx.catMap.get(t.categoryId), { showDate: true })).join('')}</ul>`
     : emptyState('🧾', 'Aún no hay movimientos este mes', '<button type="button" class="btn primary" data-action="quick-add">Registrar un gasto</button>')}

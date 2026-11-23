@@ -2,7 +2,7 @@
 
 import { TX } from '../model.js';
 import { esc, money, dateLabel, number } from '../format.js';
-import { monthNav, emptyState, txItem, download, transactionsCsv } from './components.js';
+import { monthNav, viewHead, emptyState, txItem, download, transactionsCsv } from './components.js';
 
 // Filtros que sobreviven a los re-render (la categoría vive en el hash: ?cat=ID).
 const filters = { type: 'all', q: '' };
@@ -22,45 +22,54 @@ function filtered(ctx, cat) {
   }).sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt).localeCompare(String(a.createdAt)));
 }
 
+const TYPES = [['all', 'Todos'], [TX.EXPENSE, 'Gastos'], [TX.INCOME, 'Ingresos']];
+const SEARCH_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>';
+
 export function render(el, ctx) {
   const cat = ctx.params.get('cat') || '';
   el.innerHTML = `
-    <div class="view-head">
-      <h1>Movimientos</h1>
-      ${monthNav(ctx.month, ctx.maxMonth)}
-    </div>
+    ${viewHead('Movimientos', monthNav(ctx.month, ctx.maxMonth))}
     <div class="filters" role="search">
-      <input class="input search" type="search" placeholder="Buscar descripción, categoría o monto" aria-label="Buscar"
-        data-focus-key="tx-search" value="${esc(filters.q)}">
-      <select class="input" aria-label="Tipo" data-filter="type">
-        <option value="all">Todos</option>
-        <option value="${TX.EXPENSE}" ${filters.type === TX.EXPENSE ? 'selected' : ''}>Gastos</option>
-        <option value="${TX.INCOME}" ${filters.type === TX.INCOME ? 'selected' : ''}>Ingresos</option>
-      </select>
-      <select class="input" aria-label="Categoría" data-filter="cat">
-        <option value="">Todas las categorías</option>
-        ${cat && !ctx.categories.some((c) => c.id === cat) ? `<option value="${esc(cat)}" selected>${esc(ctx.catMap.get(cat)?.name || cat)}</option>` : ''}
-        ${ctx.categories.map((c) => `<option value="${esc(c.id)}" ${c.id === cat ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}
-      </select>
-      <button type="button" class="btn" data-export>Exportar CSV</button>
+      <label class="search-box">${SEARCH_ICON}
+        <input class="input search" type="search" placeholder="Buscar" aria-label="Buscar descripción, categoría o monto"
+          data-focus-key="tx-search" value="${esc(filters.q)}" enterkeyhint="search"></label>
+      <div class="filter-row">
+        <div class="seg seg-sm" role="group" aria-label="Tipo">
+          ${TYPES.map(([v, label]) => `<button type="button" data-type-filter="${v}" aria-pressed="${filters.type === v}">${label}</button>`).join('')}
+        </div>
+        <select class="input select-sm" aria-label="Categoría" data-filter="cat">
+          <option value="">Categorías</option>
+          ${cat && !ctx.categories.some((c) => c.id === cat) ? `<option value="${esc(cat)}" selected>${esc(ctx.catMap.get(cat)?.name || cat)}</option>` : ''}
+          ${ctx.categories.map((c) => `<option value="${esc(c.id)}" ${c.id === cat ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}
+        </select>
+      </div>
     </div>
-    <div class="card"><div data-list></div></div>`;
+    <div data-list></div>`;
 
   const listEl = el.querySelector('[data-list]');
+  const catSel = el.querySelector('[data-filter="cat"]');
   let current = [];
   const paint = () => {
-    current = filtered(ctx, el.querySelector('[data-filter="cat"]').value);
+    current = filtered(ctx, catSel.value);
+    catSel.classList.toggle('active', Boolean(catSel.value));
     listEl.innerHTML = listHtml(current, ctx);
   };
 
   el.querySelector('.search').addEventListener('input', (e) => { filters.q = e.target.value; paint(); });
-  el.querySelector('[data-filter="type"]').addEventListener('change', (e) => { filters.type = e.target.value; paint(); });
-  el.querySelector('[data-filter="cat"]').addEventListener('change', (e) => {
+  el.querySelector('.seg').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-type-filter]');
+    if (!b) return;
+    filters.type = b.dataset.typeFilter;
+    el.querySelectorAll('[data-type-filter]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    paint();
+  });
+  catSel.addEventListener('change', (e) => {
     const v = e.target.value;
     history.replaceState(null, '', v ? `#/movimientos?cat=${encodeURIComponent(v)}` : '#/movimientos');
     paint();
   });
-  el.querySelector('[data-export]').addEventListener('click', () => {
+  listEl.addEventListener('click', (e) => {
+    if (!e.target.closest('[data-export]')) return;
     download(`movimientos-${ctx.month}.csv`, transactionsCsv(current, ctx.catMap), 'text/csv');
   });
   paint();
@@ -70,13 +79,15 @@ function listHtml(txs, ctx) {
   const expense = txs.filter((t) => t.type === TX.EXPENSE).reduce((n, t) => n + t.amount, 0);
   const income = txs.filter((t) => t.type === TX.INCOME).reduce((n, t) => n + t.amount, 0);
   const totals = `<div class="totals-bar">
-      <span>${number(txs.length)} ${txs.length === 1 ? 'movimiento' : 'movimientos'}</span>
-      <span>Gastos <strong class="num">${esc(money(expense))}</strong>${income ? ` · Ingresos <strong class="num good">${esc(money(income))}</strong>` : ''}</span>
+      <span><strong class="num">−${esc(money(expense))}</strong>${income ? ` · <strong class="num good">+${esc(money(income))}</strong>` : ''}
+        <span class="muted">· ${number(txs.length)} mov.</span></span>
+      <button type="button" class="btn ghost small" data-export>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>CSV</button>
     </div>`;
   if (!txs.length) {
     const filteredOut = ctx.transactions.some((t) => t.date.startsWith(ctx.month));
-    return emptyState('🧾', filteredOut ? 'Ningún movimiento coincide con los filtros' : 'Aún no hay movimientos este mes',
-      filteredOut ? '' : '<button type="button" class="btn primary" data-action="quick-add">Registrar un gasto</button>');
+    return `<div class="card">${emptyState('🧾', filteredOut ? 'Ningún movimiento coincide con los filtros' : 'Aún no hay movimientos este mes',
+      filteredOut ? '' : '<button type="button" class="btn primary" data-action="quick-add">Registrar un gasto</button>')}</div>`;
   }
 
   const days = new Map();
@@ -89,8 +100,8 @@ function listHtml(txs, ctx) {
     const inc = items.filter((t) => t.type === TX.INCOME).reduce((n, t) => n + t.amount, 0);
     const total = [out ? `−${money(out)}` : '', inc ? `+${money(inc)}` : ''].filter(Boolean).join(' · ');
     return `<section class="day-group" aria-label="${esc(dateLabel(date))}">
-      <div class="day-head"><span>${esc(dateLabel(date))}</span><span class="num">${esc(total)}</span></div>
-      <ul class="tx-list">${items.map((t) => txItem(t, ctx.catMap.get(t.categoryId))).join('')}</ul>
+      <h2 class="day-head"><span>${esc(dateLabel(date))}</span><span class="num">${esc(total)}</span></h2>
+      <ul class="tx-list card">${items.map((t) => txItem(t, ctx.catMap.get(t.categoryId))).join('')}</ul>
     </section>`;
   });
   return totals + groups.join('');

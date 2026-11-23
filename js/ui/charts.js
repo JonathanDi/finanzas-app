@@ -56,7 +56,7 @@ function axes(t, { stacked = false } = {}) {
 function create(canvas, config) {
   if (!canvas || typeof Chart === 'undefined') return null;
   Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
-  Chart.defaults.font.size = 12;
+  Chart.defaults.font.size = window.innerWidth < 480 ? 11 : 12;
   const chart = new Chart(canvas, config);
   live.add(chart);
   return chart;

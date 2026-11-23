@@ -14,6 +14,7 @@ import * as wishlist from './ui/wishlist.js';
 import * as loans from './ui/loans.js';
 import * as analysis from './ui/analysis.js';
 import * as settings from './ui/settings.js';
+import * as more from './ui/more.js';
 
 const ROUTES = {
   '/': home,
@@ -23,10 +24,12 @@ const ROUTES = {
   '/prestamos': loans,
   '/analisis': analysis,
   '/ajustes': settings,
+  '/mas': more,
 };
 const TITLES = {
   '/': 'Inicio', '/movimientos': 'Movimientos', '/presupuesto': 'Presupuesto',
   '/deseos': 'Deseos', '/prestamos': 'Préstamos', '/analisis': 'Análisis', '/ajustes': 'Ajustes',
+  '/mas': 'Más',
 };
 // Ajustes que cambian solos (sync) y no deben redibujar la vista.
 const QUIET_SETTINGS = new Set(['lastSyncAt', 'lastPushAt', 'seeded']);
@@ -115,9 +118,12 @@ function render() {
   restoreFocus(focus);
 
   document.querySelectorAll('.nav a[data-route]').forEach((a) => {
-    if (a.dataset.route === path) a.setAttribute('aria-current', 'page');
+    // "Más" (celular) agrupa Préstamos, Análisis y Ajustes: queda activo en cualquiera de ellas.
+    const routes = (a.dataset.routes || a.dataset.route).split(',');
+    if (routes.includes(path)) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
+  document.body.dataset.route = path;
   const monthEl = document.getElementById('topbar-month');
   monthEl.textContent = monthLabel(state.month);
   monthEl.dataset.short = monthLabel(state.month, true);   // celular: deja espacio al botón de sincronizar
@@ -149,7 +155,7 @@ function applyTheme(theme) {
   const forced = root.dataset.theme;
   document.querySelectorAll('meta[name="theme-color"]').forEach((m) => {
     const isDarkMeta = m.media.includes('dark');
-    m.content = (forced ? forced === 'dark' : isDarkMeta) ? '#0d0d0d' : '#f6f6f3';
+    m.content = (forced ? forced === 'dark' : isDarkMeta) ? '#0e0e0d' : '#f4f4f1';
   });
 }
 

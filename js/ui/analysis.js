@@ -3,7 +3,7 @@
 
 import { monthlyTrend, categoryMonthlyMatrix, weekdayPattern, dailySeries } from '../analytics.js';
 import { esc, money, moneyShort, monthLabel, pct } from '../format.js';
-import { monthNav, emptyState, meter, txItem } from './components.js';
+import { monthNav, viewHead, emptyState, meter, txItem } from './components.js';
 import { summarize } from './home.js';
 import { trendChart, weekdayChart, dailyBarsChart } from './charts.js';
 
@@ -18,13 +18,10 @@ export function render(el, ctx) {
   const hasTrend = trend.some((m) => m.income || m.expense);
 
   el.innerHTML = `
-    <div class="view-head">
-      <h1>Análisis</h1>
-      ${monthNav(ctx.month, ctx.maxMonth)}
-    </div>
+    ${viewHead('Análisis', monthNav(ctx.month, ctx.maxMonth))}
     <div class="dash">
       <section class="card span-7" aria-labelledby="trend-title">
-        <div class="card-head"><h2 id="trend-title">Ingresos vs. gastos · ${MONTHS} meses</h2></div>
+        <div class="card-head"><h2 id="trend-title">Ingresos y gastos</h2><span class="small muted">${MONTHS} meses</span></div>
         ${hasTrend ? `
           <div class="legend">
             <span><i class="sq" style="background:var(--s3)"></i>Ingresos</span>
@@ -35,17 +32,16 @@ export function render(el, ctx) {
           ${trendTable(trend)}` : emptyState('📉', 'Aún no hay movimientos en estos meses')}
       </section>
       <section class="card span-5" aria-labelledby="wd-title">
-        <div class="card-head"><h2 id="wd-title">Gasto por día de la semana</h2></div>
-        <p class="card-sub">${esc(monthLabel(ctx.month))}</p>
+        <div class="card-head"><h2 id="wd-title">Por día de la semana</h2><span class="small muted">${esc(monthLabel(ctx.month))}</span></div>
         ${s.expense ? `<div class="chart-box"><canvas id="chart-weekday" role="img" aria-label="Gasto por día de la semana"></canvas></div>
           <p class="hint" style="margin-top:8px">${esc(weekdayInsight(weekdays))}</p>` : emptyState('🗓️', 'Aún no hay movimientos este mes')}
       </section>
       <section class="card span-12" aria-labelledby="hm-title">
-        <div class="card-head"><h2 id="hm-title">Categorías × mes</h2></div>
+        <div class="card-head"><h2 id="hm-title">Categorías × mes</h2><span class="small muted scroll-hint">Desliza →</span></div>
         ${matrix.rows.length ? heatmap(matrix) : emptyState('🧮', 'Aún no hay gastos en estos meses')}
       </section>
       <section class="card span-12" aria-labelledby="daily-title">
-        <div class="card-head"><h2 id="daily-title">Gasto diario · ${esc(monthLabel(ctx.month))}</h2>
+        <div class="card-head"><h2 id="daily-title">Gasto diario</h2>
           ${s.expense ? `<span class="small muted">Promedio ${esc(moneyShort(s.dailyAvgExpense))}/día</span>` : ''}</div>
         ${s.expense ? '<div class="chart-box short"><canvas id="chart-daily" role="img" aria-label="Gasto por día del mes"></canvas></div>' : emptyState('📅', 'Aún no hay movimientos este mes')}
       </section>
@@ -62,6 +58,9 @@ export function render(el, ctx) {
       </section>
     </div>`;
 
+  // El mapa de calor arranca mostrando los meses más recientes (a la derecha).
+  const hm = el.querySelector('.heatmap-wrap');
+  if (hm) hm.scrollLeft = hm.scrollWidth;
   if (hasTrend) trendChart(el.querySelector('#chart-trend'), trend);
   if (s.expense) {
     weekdayChart(el.querySelector('#chart-weekday'), weekdays);
@@ -70,7 +69,7 @@ export function render(el, ctx) {
 }
 
 function trendTable(trend) {
-  return `<details style="margin-top:10px"><summary class="small muted">Ver tabla</summary>
+  return `<details class="disclosure"><summary>Ver tabla</summary>
     <div class="table-wrap"><table class="table">
       <thead><tr><th>Mes</th><th class="r">Ingresos</th><th class="r">Gastos</th><th class="r">Neto</th><th class="r">Ahorro</th></tr></thead>
       <tbody>${trend.map((m) => `<tr>
@@ -94,7 +93,7 @@ function heatmap({ months, rows }) {
     const k = Math.round(12 + (v / max) * 88);
     return `<td class="cell ${k > 55 ? 'dark' : ''}" style="background:color-mix(in srgb, var(--seq-1) ${k}%, var(--seq-0))" title="${esc(money(v))}">${esc(moneyShort(v))}</td>`;
   };
-  return `<div class="table-wrap"><table class="table heatmap">
+  return `<div class="table-wrap heatmap-wrap" tabindex="0" role="region" aria-label="Tabla categorías por mes"><table class="table heatmap">
     <thead><tr><th>Categoría</th>${months.map((m) => `<th class="r">${esc(monthLabel(m, true))}</th>`).join('')}<th class="r">Total</th></tr></thead>
     <tbody>${rows.map((r) => `<tr>
       <td class="name"><span class="swatch" style="background:${esc(r.color)}"></span>${esc(r.name)}</td>
