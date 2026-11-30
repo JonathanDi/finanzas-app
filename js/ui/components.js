@@ -1,6 +1,6 @@
 // Piezas de UI reutilizables: hojas (dialog), confirmación, toasts, inputs de dinero, descargas.
 
-import { esc, money, number, monthLabel, dateLabel, pct, MONTHS_SHORT } from '../format.js';
+import { esc, money, number, usd, monthLabel, dateLabel, pct, MONTHS_SHORT } from '../format.js';
 import { TX } from '../model.js';
 
 /* ---------- Dinero ---------- */
@@ -233,7 +233,7 @@ export function txItem(tx, cat, { showDate = false, loanBadge = true } = {}) {
   const meta = [cat?.name || 'Sin categoría', showDate ? dateLabel(tx.date) : ''].filter(Boolean).join(' · ');
   return `<li><button type="button" class="tx-item" data-edit-tx="${esc(tx.id)}">
     ${catIcon(cat)}
-    <span class="tx-desc">${esc(tx.description || cat?.name || 'Movimiento')}${loanBadge && tx.loanId ? '<span class="status-tag loan">préstamo</span>' : ''}</span>
+    <span class="tx-desc">${esc(tx.description || cat?.name || 'Movimiento')}${loanBadge && tx.loanId ? '<span class="status-tag loan">préstamo</span>' : ''}${tx.usdCents > 0 ? `<span class="status-tag loan">${esc(usd(tx.usdCents))}</span>` : ''}</span>
     <span class="tx-amt ${tx.type === TX.INCOME ? 'income' : ''}">${sign}${esc(money(tx.amount))}</span>
     <span class="tx-meta">${esc(meta)}</span>
   </button></li>`;
@@ -258,10 +258,10 @@ const csvCell = (v) => {
 
 /** CSV separado por ';' (Excel en español) con BOM para que abra bien las tildes. */
 export function transactionsCsv(transactions, catMap) {
-  const head = ['fecha', 'tipo', 'categoria', 'descripcion', 'monto', 'prestamo_id'];
+  const head = ['fecha', 'tipo', 'categoria', 'descripcion', 'monto', 'prestamo_id', 'usd_convertidos'];
   const rows = [...transactions]
     .sort((a, b) => a.date.localeCompare(b.date))
-    .map((t) => [t.date, t.type === TX.INCOME ? 'ingreso' : 'gasto', catMap.get(t.categoryId)?.name || t.categoryId, t.description, t.amount, t.loanId || '']);
+    .map((t) => [t.date, t.type === TX.INCOME ? 'ingreso' : 'gasto', catMap.get(t.categoryId)?.name || t.categoryId, t.description, t.amount, t.loanId || '', t.usdCents > 0 ? (t.usdCents / 100).toFixed(2).replace('.', ',') : '']);
   return '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(';')).join('\r\n');
 }
 

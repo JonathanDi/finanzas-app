@@ -3,6 +3,8 @@
 const LOCALE = 'es-CO';
 const cop = new Intl.NumberFormat(LOCALE, { style: 'currency', currency: 'COP', maximumFractionDigits: 0 });
 const num = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 0 });
+const usdFmt = new Intl.NumberFormat(LOCALE, { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const num2 = new Intl.NumberFormat(LOCALE, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 export const MONTHS_SHORT = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -22,6 +24,15 @@ export function moneyShort(n) {
 }
 
 export function number(n) { return num.format(Math.round(n || 0)); }
+
+/** Centavos de USD → 'US$ 2.500,50' */
+export function usd(cents) { return usdFmt.format(Math.round(cents || 0) / 100).replace(/ /g, ' '); }
+
+/** Centavos de USD → '2.500,50' (para inputs; se vuelve a leer con parseUsdCents) */
+export function usdPlain(cents) { return cents ? num2.format(cents / 100) : ''; }
+
+/** Tasa COP por USD → '$ 3.495,77' */
+export function fxRate(r) { return Number.isFinite(r) && r > 0 ? `$ ${num2.format(r)}` : '—'; }
 
 /** 0.873 → "87 %" */
 export function pct(ratio, digits = 0) {

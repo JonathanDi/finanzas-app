@@ -2,7 +2,7 @@
 // Contrato: ver "store.js" en ARCHITECTURE.md.
 //
 // Eventos de subscribe(fn): fn({store, op, source, key?})
-//   store:  'transactions' | 'categories' | 'budgets' | 'wishlist' | 'loans' | 'meta'
+//   store:  'transactions' | 'categories' | 'budgets' | 'wishlist' | 'loans' | 'usd' | 'meta'
 //   op:     'put' | 'remove' | 'bulkPut' | 'setting' | 'import' | 'seed'
 //   source: 'local'  → cambio hecho en esta pestaña
 //           'sync'   → cambio aplicado por sync.js al recibir datos del servidor
@@ -11,7 +11,7 @@
 
 import {
   STORE_NAMES, SYNCED_STORES, DEFAULT_CATEGORIES, DEFAULT_SETTINGS, SYNCED_SETTINGS, EPOCH_ISO,
-  createTransaction, createCategory, createBudget, createWishItem, createLoan, nowISO,
+  createTransaction, createCategory, createBudget, createWishItem, createLoan, createUsdMove, nowISO,
 } from './model.js';
 
 export const STORES = STORE_NAMES;
@@ -20,7 +20,8 @@ const DB_NAME = 'finanzas';
 // Historial de versiones (onupgradeneeded solo crea lo que falta: nunca borra datos existentes):
 //   1 → transactions, categories, budgets, wishlist, meta
 //   2 → + loans
-const DB_VERSION = 2;
+//   3 → + usd (cuenta en dólares)
+const DB_VERSION = 3;
 
 // Marca de tiempo fija para las categorías por defecto: así un dispositivo nuevo nunca
 // "gana" (LWW) sobre una categoría que el usuario ya editó en otro dispositivo.
@@ -36,6 +37,7 @@ const FACTORIES = {
   budgets: createBudget,
   wishlist: createWishItem,
   loans: createLoan,
+  usd: createUsdMove,
 };
 
 // ───────────────────────── IndexedDB básico ─────────────────────────

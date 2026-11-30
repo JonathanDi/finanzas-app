@@ -385,6 +385,11 @@ a.kpi:hover, .kpi > summary:hover { background: color-mix(in srgb, var(--surface
 .status-tag.good { background: color-mix(in srgb, var(--good) 16%, transparent); color: var(--good-ink); }
 .status-tag.loan { background: var(--accent-soft); color: var(--accent-ink); }
 
+/* Dólares (OnTop) */
+.usd-actions { margin: 0 0 12px; flex-wrap: wrap; }
+.usd-actions .btn { flex: 1 1 auto; }
+.usd-view .card { margin-bottom: 12px; }
+
 /* "Ver todas": los elementos extra se ocultan hasta expandir la tarjeta */
 .extra { display: none; }
 .show-all .extra { display: revert; }

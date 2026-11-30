@@ -1,8 +1,8 @@
 // Modelo de datos compartido. Ver ARCHITECTURE.md.
 
 export const TX = Object.freeze({ EXPENSE: 'expense', INCOME: 'income' });
-export const STORE_NAMES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist', 'loans', 'meta']);
-export const SYNCED_STORES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist', 'loans']);
+export const STORE_NAMES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist', 'loans', 'usd', 'meta']);
+export const SYNCED_STORES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist', 'loans', 'usd']);
 
 // Préstamos. Regla contable: recibir un préstamo NO es un ingreso y prestar NO es un gasto
 // (es deuda / dinero por cobrar; contarlos distorsionaría la tasa de ahorro y el presupuesto).
@@ -10,6 +10,14 @@ export const SYNCED_STORES = Object.freeze(['transactions', 'categories', 'budge
 // loanId; recibir un abono de un préstamo hecho = ingreso en 'cobro-prestamo' con loanId.
 export const LOAN = Object.freeze({ RECEIVED: 'received', GIVEN: 'given' });
 export const LOAN_CATEGORY = Object.freeze({ [LOAN.RECEIVED]: 'pago-prestamo', [LOAN.GIVEN]: 'cobro-prestamo' });
+
+// Cuenta en dólares (OnTop). Regla contable: el presupuesto es en pesos y por caja, así que los
+// dólares que entran a OnTop NO son ingreso todavía (son un saldo, como un ahorro en otra moneda).
+// El ingreso aparece al convertirlos: una conversión es un movimiento de ingreso en COP (por defecto
+// en 'salario') con `usdCents` = dólares convertidos; la tasa efectiva es amount / (usdCents / 100).
+// Las entradas y salidas de dólares que no tocan los pesos van en el store 'usd' (montos en centavos).
+export const USD = Object.freeze({ IN: 'in', OUT: 'out' });
+export const USD_CONVERT_CATEGORY = 'salario';
 
 // Categorías por defecto. Las primeras 11 vienen de la pestaña "General" del Excel.
 // keywords: palabras (normalizadas, sin tildes) que disparan la auto-categorización.
@@ -115,6 +123,7 @@ export function createTransaction(p = {}) {
     description: (p.description || '').trim(),
     tags: Array.isArray(p.tags) ? p.tags : [],
     loanId: p.loanId || null,   // préstamo al que abona (opcional; registros viejos no lo traen)
+    usdCents: Math.abs(toInt(p.usdCents)),   // > 0: ingreso por conversión de dólares (centavos de USD)
     createdAt: p.createdAt || t,
     updatedAt: p.updatedAt || t,
     deleted: !!p.deleted,
@@ -191,6 +200,43 @@ export function createLoan(p = {}) {
     updatedAt: p.updatedAt || t,
     deleted: !!p.deleted,
   };
+}
+
+/** Movimiento de la cuenta en dólares que no pasa a pesos: entrada (salario, saldo inicial) o salida (comisión, retiro). */
+export function createUsdMove(p = {}) {
+  const t = nowISO();
+  return {
+    id: p.id || newId(),
+    kind: p.kind === USD.OUT ? USD.OUT : USD.IN,
+    cents: Math.abs(toInt(p.cents)),             // centavos de USD (enteros: sin errores de punto flotante)
+    date: p.date || todayStr(),
+    description: (p.description || '').trim(),
+    createdAt: p.createdAt || t,
+    updatedAt: p.updatedAt || t,
+    deleted: !!p.deleted,
+  };
+}
+
+/**
+ * Texto de un monto en dólares → centavos. Acepta '2500', '2.500,50', '2,500.50', '2500.5', 'US$ 1.200'.
+ * El último separador es decimal solo si lo siguen 1 o 2 dígitos; si lo siguen 3, es de miles.
+ */
+export function parseUsdCents(text) {
+  const s = String(text ?? '').replace(/[^\d.,]/g, '');
+  const i = Math.max(s.lastIndexOf('.'), s.lastIndexOf(','));
+  const tail = i >= 0 ? s.length - i - 1 : 0;
+  const decimal = i >= 0 && tail >= 1 && tail <= 2;
+  const int = (decimal ? s.slice(0, i) : s).replace(/\D/g, '');
+  const dec = decimal ? s.slice(i + 1).padEnd(2, '0') : '00';
+  return Number(int || 0) * 100 + Number(dec);
+}
+
+export function validateUsdMove(m) {
+  const errors = [];
+  if (!m.cents || m.cents <= 0) errors.push('El monto en dólares debe ser mayor que 0.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(m.date || '')) errors.push('Fecha inválida.');
+  if (![USD.IN, USD.OUT].includes(m.kind)) errors.push('Tipo inválido.');
+  return errors;
 }
 
 /** Devuelve lista de errores legibles (vacía si es válida). */

@@ -53,7 +53,8 @@ finanzas-app/
     alerts.js              motor de reglas de alertas
     categorizer.js         auto-categorización + parser de entrada rápida
     app.js                 bootstrap + router
-    ui/*.js                vistas (loans.js = Préstamos)
+    ui/*.js                vistas (loans.js = Préstamos, usd.js = Dólares)
+    trm.js                 TRM oficial (datos.gov.co) con caché diaria en localStorage
   vendor/chart.umd.min.js
   private/seed.json        datos iniciales del Excel (NO versionado; se importa desde Ajustes)
   private/                 (no se versiona) datos reales y script Excel → seed.json
@@ -120,7 +121,7 @@ subscribe(fn): () => void                // fn({store, op}) en cada cambio; reto
 changedSince(store, isoTime): Promise<obj[]> // incluye borrados
 ```
 Stores: `transactions`, `categories`, `budgets`, `wishlist`, `loans`, `meta`. Exportar `STORES` (= `STORE_NAMES`).
-Versiones de IndexedDB: 1 = stores originales; **2 = + `loans`**. `onupgradeneeded` solo crea los stores que
+Versiones de IndexedDB: 1 = stores originales; **2 = + `loans`**; **3 = + `usd`** (cuenta en dólares). `onupgradeneeded` solo crea los stores que
 faltan, así que actualizar desde la v1 conserva todos los datos.
 Evento de `subscribe`: `{store, op:'put'|'remove'|'bulkPut'|'setting'|'import'|'seed', source:'local'|'sync'|'remote', key?}`
 (`source:'remote'` = cambio en otra pestaña vía BroadcastChannel; `key` solo en `op:'setting'`).
@@ -180,6 +181,9 @@ loanStatus({loans, transactions, today}) → [{...loan, paid, balance, progress 
   // (recortado al mes) en o después de hoy y posterior al desembolso; sin día de pago = dueDate; nunca
   // después de dueDate; null si el saldo es 0 o está marcado como pagado.
   // installmentPendingThisMonth: min(cuota − pagado este mes, saldo); 0 si el préstamo empezó después del día de pago del mes.
+usdAccount({moves, transactions, month?}) → {balanceCents, inCents, outCents, convertedCents, copReceived,
+  avgRate, lastRate, month:{inCents, convertedCents, cop, avgRate}, rows /*más reciente primero, con balanceAfter*/}
+  // Store `usd`: {id, kind:'in'|'out', cents, date, description}. Conversión = ingreso COP con `usdCents` > 0.
 loansSummary(loanStatusList) → {owed, owedToMe, activeCount, pendingInstallmentsThisMonth /*solo recibidos*/,
   nextPayment:{loanId, person, date, amount}|null}
 wishPlan({item, today}) → {active, monthly, startMonth, remaining, monthsNeeded|null, etaMonth|null,

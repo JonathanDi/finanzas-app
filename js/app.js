@@ -12,6 +12,7 @@ import * as transactions from './ui/transactions.js';
 import * as budget from './ui/budget.js';
 import * as wishlist from './ui/wishlist.js';
 import * as loans from './ui/loans.js';
+import * as dollars from './ui/usd.js';
 import * as analysis from './ui/analysis.js';
 import * as settings from './ui/settings.js';
 import * as more from './ui/more.js';
@@ -22,13 +23,14 @@ const ROUTES = {
   '/presupuesto': budget,
   '/deseos': wishlist,
   '/prestamos': loans,
+  '/dolares': dollars,
   '/analisis': analysis,
   '/ajustes': settings,
   '/mas': more,
 };
 const TITLES = {
   '/': 'Inicio', '/movimientos': 'Movimientos', '/presupuesto': 'Presupuesto',
-  '/deseos': 'Deseos', '/prestamos': 'Préstamos', '/analisis': 'Análisis', '/ajustes': 'Ajustes',
+  '/deseos': 'Deseos', '/prestamos': 'Préstamos', '/dolares': 'Dólares', '/analisis': 'Análisis', '/ajustes': 'Ajustes',
   '/mas': 'Más',
 };
 // Ajustes que cambian solos (sync) y no deben redibujar la vista.
@@ -51,12 +53,13 @@ function parseHash() {
 }
 
 async function loadData() {
-  const [txs, allCats, budgets, wishes, loanList, cfg] = await Promise.all([
+  const [txs, allCats, budgets, wishes, loanList, usdMoves, cfg] = await Promise.all([
     store.getAll('transactions'),
     store.getAll('categories', { includeDeleted: true }),
     store.getAll('budgets'),
     store.getAll('wishlist'),
     store.getAll('loans'),
+    store.getAll('usd'),
     store.getSettings(),
   ]);
   const categories = allCats.filter((c) => !c.deleted).sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
@@ -67,6 +70,7 @@ async function loadData() {
     budgets,
     wishlist: wishes,
     loans: loanList,
+    usd: usdMoves,
     settings: cfg,
   };
   applyTheme(cfg.theme);
@@ -118,7 +122,7 @@ function render() {
   restoreFocus(focus);
 
   document.querySelectorAll('.nav a[data-route]').forEach((a) => {
-    // "Más" (celular) agrupa Préstamos, Análisis y Ajustes: queda activo en cualquiera de ellas.
+    // "Más" (celular) agrupa Préstamos, Dólares, Análisis y Ajustes: queda activo en cualquiera de ellas.
     const routes = (a.dataset.routes || a.dataset.route).split(',');
     if (routes.includes(path)) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -213,7 +217,9 @@ function bindGlobalEvents() {
     const edit = e.target.closest('[data-edit-tx]');
     if (edit) {
       const tx = state.data.transactions.find((t) => t.id === edit.dataset.editTx);
-      if (tx) quickAdd({ tx });
+      // Las conversiones de dólares se editan en su propia hoja (dólares + pesos + tasa).
+      if (tx?.usdCents > 0) dollars.openConversion({ data: state.data, tx });
+      else if (tx) quickAdd({ tx });
       return;
     }
     const step = e.target.closest('[data-month-step]');

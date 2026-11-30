@@ -17,10 +17,11 @@ Funciona en el celular (instalable como app) y en el PC (dashboard con más grá
 | Presupuesto | Presupuesto mensual por categoría, copiar del mes anterior |
 | Deseos | Lista de compras deseadas, plan de ahorro mensual por deseo (calculadora), abonos y avance vs. plan |
 | Préstamos | Lo que te prestaron y lo que prestaste: saldo, cuotas, próximo pago, historial de pagos |
+| Dólares | Saldo en dólares de OnTop (valorado a la TRM oficial), entradas, salidas y conversiones a pesos con su tasa efectiva |
 | Análisis | Tendencia de 6 meses, categoría × mes, patrón semanal, gastos sin presupuesto |
 | Ajustes | Sincronización, metas, categorías, respaldo/importación (los cambios se guardan solos) |
 
-En el celular la barra inferior tiene Inicio, Movimientos, Presupuesto, Deseos y **Más** (Préstamos, Análisis y Ajustes); en el PC todo está en la barra lateral.
+En el celular la barra inferior tiene Inicio, Movimientos, Presupuesto, Deseos y **Más** (Préstamos, Dólares, Análisis y Ajustes); en el PC todo está en la barra lateral.
 
 **Registro rápido:** botón **+** (o tecla **N** en el PC). Escribe `almuerzo 17000`, `taxi 35k` o
 `mercado 1,2m`: la app separa el monto y sugiere la categoría según tu historial.
@@ -54,3 +55,8 @@ excluida de git.
 
 Al cambiar archivos de la app, sube `VERSION` en `sw.js` para que los dispositivos descarguen la
 versión nueva. Arquitectura y contratos entre módulos: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+**Dólares (OnTop):** el salario que llega en dólares no cuenta como ingreso hasta convertirlo (el presupuesto
+es en pesos). Las entradas y salidas en dólares solo mueven el saldo de OnTop; cada conversión se registra
+como ingreso en pesos (por defecto en *Salario*) con los dólares convertidos, así la tasa efectiva ya incluye
+la comisión. La TRM del día viene de datos.gov.co y solo sirve para estimar cuánto vale el saldo en pesos.
