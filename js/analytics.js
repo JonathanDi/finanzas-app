@@ -556,56 +556,60 @@ export function loansSummary(statusList) {
 // ───────────────────────── Cuenta en dólares (OnTop) ─────────────────────────
 
 /**
- * Saldo y movimientos de la cuenta en dólares. Los dólares salen por salidas del store 'usd' o por
- * conversiones (ingresos en COP con `usdCents`, ver model.js). Montos en centavos de USD.
+ * Saldo y movimientos de la cuenta en dólares (centavos de USD). Suben el saldo las entradas del store
+ * 'usd' y los ingresos recibidos en dólares (transacciones de ingreso con `usdCents`, ya contados en
+ * pesos a la TRM del día, ver model.js); lo bajan las salidas y las conversiones a pesos.
  * @param {object} args
  * @param {object[]} args.moves         store 'usd'
  * @param {object[]} args.transactions  solo cuentan los ingresos con usdCents > 0
  * @param {string}  [args.month]        'YYYY-MM' para los totales del mes
- * @returns {{balanceCents:number, inCents:number, outCents:number, convertedCents:number, copReceived:number,
- *   avgRate:number|null, month:{inCents:number, convertedCents:number, cop:number, avgRate:number|null},
- *   lastRate:number|null, rows:object[]}}
- *   rows (más reciente primero): {id, kind:'in'|'out'|'convert', date, cents, description, createdAt,
- *   cop?, rate?, categoryId?, balanceAfter}. avgRate = COP recibidos / USD convertidos.
+ * @returns {{balanceCents:number, receivedCents:number, receivedCop:number, convertedCents:number,
+ *   convertedCop:number, avgConvertRate:number|null, month:{receivedCents:number, receivedCop:number,
+ *   convertedCents:number, convertedCop:number, avgConvertRate:number|null}, rows:object[]}}
+ *   rows (más reciente primero): {id, kind:'receive'|'in'|'out'|'convert', date, cents, description, createdAt,
+ *   cop?, rate?, categoryId?, balanceAfter}. avgConvertRate = pesos recibidos / dólares convertidos.
  */
 export function usdAccount({ moves, transactions, month } = {}) {
   const rows = [];
   for (const m of live(moves)) {
-    rows.push({ id: m.id, kind: m.kind === USD.OUT ? USD.OUT : USD.IN, date: m.date, cents: Number(m.cents) || 0, description: m.description || '', createdAt: m.createdAt || '' });
+    const kind = m.kind === USD.OUT || m.kind === USD.CONVERT ? m.kind : USD.IN;
+    const cents = Number(m.cents) || 0;
+    const row = { id: m.id, kind, date: m.date, cents, description: m.description || '', createdAt: m.createdAt || '' };
+    if (kind === USD.CONVERT) { row.cop = Number(m.cop) || 0; row.rate = cents > 0 ? row.cop / (cents / 100) : null; }
+    rows.push(row);
   }
   for (const tx of live(transactions)) {
     const cents = Number(tx.usdCents) || 0;
     if (cents <= 0 || !isIncome(tx)) continue;
     rows.push({
-      id: tx.id, kind: 'convert', date: tx.date, cents, description: tx.description || '', createdAt: tx.createdAt || '',
+      id: tx.id, kind: 'receive', date: tx.date, cents, description: tx.description || '', createdAt: tx.createdAt || '',
       cop: Number(tx.amount) || 0, rate: (Number(tx.amount) || 0) / (cents / 100), categoryId: tx.categoryId,
     });
   }
-  // Orden cronológico para el saldo después de cada movimiento; ante la misma fecha, primero las entradas.
-  const order = { in: 0, convert: 1, out: 2 };
+  // Orden cronológico para el saldo después de cada movimiento; ante la misma fecha, primero lo que entra.
+  const order = { receive: 0, in: 0, convert: 1, out: 2 };
   rows.sort((a, b) => a.date.localeCompare(b.date) || order[a.kind] - order[b.kind] || String(a.createdAt).localeCompare(String(b.createdAt)));
   let running = 0;
   for (const r of rows) {
-    running += r.kind === USD.IN ? r.cents : -r.cents;
+    running += r.kind === 'receive' || r.kind === USD.IN ? r.cents : -r.cents;
     r.balanceAfter = running;
   }
-  const of = (kind, list = rows) => sum(list.filter((r) => r.kind === kind), (r) => r.cents);
-  const conv = rows.filter((r) => r.kind === 'convert');
-  const ratio = (list) => {
-    const c = sum(list, (r) => r.cents);
-    return c > 0 ? sum(list, (r) => r.cop) / (c / 100) : null;
+  const totals = (list) => {
+    const rec = list.filter((r) => r.kind === 'receive');
+    const conv = list.filter((r) => r.kind === USD.CONVERT);
+    const convCents = sum(conv, (r) => r.cents);
+    return {
+      receivedCents: sum(rec, (r) => r.cents),
+      receivedCop: sum(rec, (r) => r.cop),
+      convertedCents: convCents,
+      convertedCop: sum(conv, (r) => r.cop),
+      avgConvertRate: convCents > 0 ? sum(conv, (r) => r.cop) / (convCents / 100) : null,
+    };
   };
-  const inMonthRows = month ? rows.filter((r) => monthKey(r.date) === month) : [];
-  const convMonth = inMonthRows.filter((r) => r.kind === 'convert');
   return {
     balanceCents: running,
-    inCents: of(USD.IN),
-    outCents: of(USD.OUT),
-    convertedCents: of('convert'),
-    copReceived: sum(conv, (r) => r.cop),
-    avgRate: ratio(conv),
-    lastRate: conv.length ? conv[conv.length - 1].rate : null,
-    month: { inCents: of(USD.IN, inMonthRows), convertedCents: of('convert', inMonthRows), cop: sum(convMonth, (r) => r.cop), avgRate: ratio(convMonth) },
+    ...totals(rows),
+    month: totals(month ? rows.filter((r) => monthKey(r.date) === month) : []),
     rows: rows.reverse(),
   };
 }

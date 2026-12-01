@@ -20,7 +20,7 @@ export function render(el, ctx) {
   if (sum.owedToMe > 0) parts.push(`te deben ${esc(money(sum.owedToMe))}`);
   const loansDetail = parts.join(' · ') || (sum.activeCount ? 'Al día' : 'Lo que debes y te deben');
   const acc = usdAccount({ moves: ctx.usd, transactions: ctx.transactions });
-  const usdDetail = acc.rows.length ? `Saldo ${esc(usd(acc.balanceCents))}` : 'Tu saldo en OnTop y lo que conviertes';
+  const usdDetail = acc.rows.length ? `Saldo ${esc(usd(acc.balanceCents))}` : 'Tu saldo en OnTop y lo que recibes';
 
   el.innerHTML = `
     ${viewHead('Más')}

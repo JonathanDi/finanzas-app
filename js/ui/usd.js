@@ -1,23 +1,25 @@
-// Vista Dólares: saldo de la cuenta en dólares (OnTop), entradas, salidas y conversiones a pesos.
-// Los dólares no son ingreso hasta convertirlos; la conversión es un ingreso en COP (ver model.js).
+// Vista Dólares: saldo de la cuenta en dólares (OnTop), salario recibido, conversiones y otros movimientos.
+// El ingreso se cuenta cuando llega el salario (valorado en pesos a la TRM del día); convertir no es
+// ingreso, solo cambia de bolsillo (ver model.js).
 
 import * as store from '../store.js';
 import {
-  TX, USD, USD_CONVERT_CATEGORY, createUsdMove, validateUsdMove, createTransaction, validateTransaction,
+  TX, USD, USD_INCOME_CATEGORY, createUsdMove, validateUsdMove, createTransaction, validateTransaction,
   parseUsdCents, todayStr, monthKey,
 } from '../model.js';
 import { usdAccount } from '../analytics.js';
 import { esc, money, moneyShort, usd, usdPlain, fxRate, dateLabel, monthLabel } from '../format.js';
-import { cachedTrm, getTrm } from '../trm.js';
+import { cachedTrm, getTrm, getTrmOn } from '../trm.js';
 import {
   viewHead, emptyState, openSheet, closeSheet, sheetHeader, toast, confirmDialog,
   moneyInputHtml, bindMoneyInput, parseMoney, catIcon,
 } from './components.js';
 
 const KIND = {
-  [USD.IN]: { icon: '⬇️', color: '#2f9e44', sign: '+', title: 'Entrada', placeholder: 'ej. Salario noviembre, saldo inicial' },
-  [USD.OUT]: { icon: '⬆️', color: '#e8590c', sign: '−', title: 'Salida', placeholder: 'ej. Comisión OnTop, retiro, compra con tarjeta' },
-  convert: { icon: '🔄', color: '#1971c2', sign: '−', title: 'Conversión a pesos' },
+  receive: { icon: '💼', color: '#2b8a3e', sign: '+', title: 'Salario recibido' },
+  [USD.IN]: { icon: '⬇️', color: '#2f9e44', sign: '+', title: 'Entrada (no es ingreso)' },
+  [USD.OUT]: { icon: '⬆️', color: '#e8590c', sign: '−', title: 'Salida' },
+  [USD.CONVERT]: { icon: '🔄', color: '#1971c2', sign: '−', title: 'Convertido a pesos' },
 };
 const SHOWN = 15;
 let showAll = false;
@@ -44,10 +46,11 @@ export function render(el, ctx) {
         <ul class="tx-list">${rows.map((r) => rowHtml(r, ctx)).join('')}</ul>
         ${acc.rows.length > SHOWN ? `<button type="button" class="btn ghost small more-btn" data-all>${showAll ? 'Ver menos' : `Ver todos (${acc.rows.length})`}</button>` : ''}
       </section>
-      <p class="hint page-hint">Los dólares no cuentan como ingreso hasta que los conviertes: cada conversión se registra como ingreso en pesos con la tasa que te dio OnTop.</p>`
-    : `<div class="card">${emptyState('💵', 'Lleva aquí la cuenta de los dólares que tienes en OnTop. Empieza registrando tu saldo actual como una entrada.',
+      <p class="hint page-hint">El salario cuenta como ingreso el día que llega a OnTop, en pesos a la TRM de ese día. Convertirlo a pesos no suma otro ingreso: solo cambia de bolsillo.</p>`
+    : `<div class="card">${emptyState('💵', 'Lleva aquí la cuenta de los dólares que tienes en OnTop. Registra el salario cuando te llegue, o tu saldo actual como entrada.',
       `<div class="btn-row center">
-        <button type="button" class="btn primary" data-act="in">Registrar saldo o salario</button>
+        <button type="button" class="btn primary" data-act="receive">Registrar salario recibido</button>
+        <button type="button" class="btn" data-act="in">Registrar saldo actual</button>
       </div>`)}</div>`}
   </div>`;
 
@@ -56,63 +59,245 @@ export function render(el, ctx) {
     const b = e.target.closest('[data-act], [data-row], [data-all]');
     if (!b) return;
     if (b.dataset.all !== undefined) { showAll = !showAll; ctx.refresh(); return; }
-    if (b.dataset.act === 'convert') { openConversion({ data: ctx, balanceCents: acc.balanceCents }); return; }
-    if (b.dataset.act) { moveSheet({ kind: b.dataset.act, balanceCents: acc.balanceCents }); return; }
+    const balanceCents = acc.balanceCents;
+    if (b.dataset.act === 'receive') { openReceipt({ data: ctx }); return; }
+    if (b.dataset.act === 'convert') { convertSheet({ balanceCents }); return; }
+    if (b.dataset.act) { moveSheet({ kind: b.dataset.act, balanceCents }); return; }
     const row = acc.rows.find((r) => r.id === b.dataset.row);
     if (!row) return;
-    if (row.kind === 'convert') openConversion({ data: ctx, tx: ctx.transactions.find((t) => t.id === row.id), balanceCents: acc.balanceCents });
-    else moveSheet({ item: ctx.usd.find((m) => m.id === row.id), balanceCents: acc.balanceCents });
+    if (row.kind === 'receive') openReceipt({ data: ctx, tx: ctx.transactions.find((t) => t.id === row.id) });
+    else if (row.kind === USD.CONVERT) convertSheet({ item: ctx.usd.find((m) => m.id === row.id), balanceCents });
+    else moveSheet({ item: ctx.usd.find((m) => m.id === row.id), balanceCents });
   });
 }
 
 function tiles(acc, trm, ctx) {
   const tile = (label, value, sub, cls = '') => `<div class="kpi ${cls}"><div class="label">${esc(label)}</div>
     <div class="value">${esc(value)}</div><div class="sub">${sub}</div></div>`;
-  const neg = acc.balanceCents < 0;
   const valued = trm && acc.balanceCents > 0
     ? `≈ <strong>${esc(money(acc.balanceCents / 100 * trm.value))}</strong> a la TRM vigente (${esc(fxRate(trm.value))})`
-    : neg ? '<span class="bad">Saldo negativo: falta registrar alguna entrada</span>'
+    : acc.balanceCents < 0 ? '<span class="bad">Saldo negativo: falta registrar alguna entrada</span>'
       : trm ? `TRM vigente: ${esc(fxRate(trm.value))}` : 'TRM no disponible sin conexión';
   const m = acc.month;
+  const mes = monthLabel(ctx.thisMonth).split(' ')[0];
   return `<section class="kpis loans-kpis" aria-label="Resumen de la cuenta en dólares">
     ${tile('Saldo en OnTop', usd(acc.balanceCents), valued, 'wide')}
-    ${tile(`Recibido en ${monthLabel(ctx.thisMonth).split(' ')[0]}`, usd(m.inCents), m.inCents ? 'Entradas del mes' : 'Sin entradas este mes')}
+    ${tile(`Recibido en ${mes}`, usd(m.receivedCents), m.receivedCents ? `Contado como ingreso: ${esc(moneyShort(m.receivedCop))}` : 'Sin salario este mes')}
     ${tile('Convertido', usd(m.convertedCents), m.convertedCents
-    ? `${esc(moneyShort(m.cop))} a ${esc(fxRate(m.avgRate))}`
-    : acc.avgRate ? `Tasa promedio ${esc(fxRate(acc.avgRate))}` : 'Sin conversiones este mes')}
+    ? `${esc(moneyShort(m.convertedCop))} a ${esc(fxRate(m.avgConvertRate))}`
+    : acc.avgConvertRate ? `Tasa promedio ${esc(fxRate(acc.avgConvertRate))}` : 'Sin conversiones este mes')}
   </section>`;
 }
 
 function actions() {
   return `<div class="btn-row usd-actions">
-    <button type="button" class="btn primary" data-act="convert">Convertir a pesos</button>
-    <button type="button" class="btn" data-act="in">+ Entrada</button>
+    <button type="button" class="btn primary" data-act="receive">Recibí salario</button>
+    <button type="button" class="btn" data-act="convert">Convertir a pesos</button>
     <button type="button" class="btn" data-act="out">− Salida</button>
+    <button type="button" class="btn" data-act="in">+ Entrada</button>
   </div>`;
 }
 
 function rowHtml(r, ctx) {
   const k = KIND[r.kind];
-  const meta = [dateLabel(r.date), r.kind === 'convert' ? `${money(r.cop)} a ${fxRate(r.rate)}` : k.title, `saldo ${usd(r.balanceAfter)}`].join(' · ');
-  const desc = r.description || (r.kind === 'convert' ? ctx.catMap.get(r.categoryId)?.name || 'Conversión' : k.title);
+  const detail = r.kind === 'receive' ? `${money(r.cop)} a ${fxRate(r.rate)}`
+    : r.kind === USD.CONVERT ? `${money(r.cop)} a ${fxRate(r.rate)}` : k.title;
+  const meta = [dateLabel(r.date), detail, `saldo ${usd(r.balanceAfter)}`].join(' · ');
+  const desc = r.description || (r.kind === 'receive' ? ctx.catMap.get(r.categoryId)?.name || k.title : k.title);
   return `<li><button type="button" class="tx-item" data-row="${esc(r.id)}">
     ${catIcon({ icon: k.icon, color: k.color })}
     <span class="tx-desc">${esc(desc)}</span>
-    <span class="tx-amt ${r.kind === USD.IN ? 'income' : ''}">${k.sign}${esc(usd(r.cents))}</span>
+    <span class="tx-amt ${r.kind === 'receive' || r.kind === USD.IN ? 'income' : ''}">${k.sign}${esc(usd(r.cents))}</span>
     <span class="tx-meta">${esc(meta)}</span>
   </button></li>`;
 }
-
-/* ---------- Entradas y salidas ---------- */
 
 function usdInputHtml(name, cents, label) {
   return `<input class="input money-input" name="${esc(name)}" type="text" inputmode="decimal" autocomplete="off"
     aria-label="${esc(label)}" value="${esc(usdPlain(cents))}" placeholder="0,00">`;
 }
 
+/** Aviso si tras guardar el saldo en dólares queda negativo (falta registrar alguna entrada). */
+function balanceNote(after) {
+  return after < 0 ? ` Ojo: el saldo en dólares queda en ${usd(after)}.` : '';
+}
+
+/* ---------- Salario recibido (ingreso en pesos a la TRM del día) ---------- */
+
+/**
+ * Hoja de salario recibido en dólares (crear o editar). También se abre al tocar ese ingreso en Movimientos.
+ * @param {object} opts
+ * @param {object} opts.data  datos cargados por app.js (categories, usd, transactions…)
+ * @param {object} [opts.tx]  ingreso con usdCents a editar
+ */
+export function openReceipt({ data, tx = null }) {
+  const editing = !!tx;
+  const t = tx || createTransaction({ type: TX.INCOME, categoryId: USD_INCOME_CATEGORY, description: 'Salario OnTop' });
+  const incomeCats = data.categories.filter((c) => c.type === TX.INCOME);
+  let copAuto = !editing;          // el valor en pesos se calcula solo hasta que se escribe a mano
+  let rate = null;                  // TRM de la fecha elegida
+  let seq = 0;
+
+  const root = openSheet(`
+    ${sheetHeader(editing ? 'Editar salario recibido' : 'Salario recibido en dólares')}
+    <form class="form-grid" novalidate>
+      <div class="form-grid cols-2" style="align-items:start">
+        <label class="field"><span>Dólares recibidos (US$)</span>${usdInputHtml('usd', t.usdCents, 'Dólares recibidos')}</label>
+        <label class="field"><span>Fecha</span><input class="input" type="date" name="date" value="${esc(t.date || todayStr())}"></label>
+      </div>
+      <label class="field"><span>Valor en pesos (ingreso del mes)</span>${moneyInputHtml({ name: 'cop', value: t.amount, label: 'Valor en pesos' })}
+        <small class="hint" data-rate>Se calcula con la TRM de esa fecha; puedes corregirlo.</small></label>
+      <div class="form-grid cols-2">
+        <label class="field"><span>Registrar el ingreso en</span>
+          <select class="input" name="categoryId">${incomeCats.map((c) => `<option value="${esc(c.id)}" ${c.id === t.categoryId ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select></label>
+        <label class="field"><span>Descripción</span><input class="input" name="description" autocomplete="off" value="${esc(t.description)}"></label>
+      </div>
+      <p class="hint">Cuenta como ingreso del mes de la fecha, en pesos. Después, al convertir los dólares a pesos, no se suma otra vez.</p>
+      <p class="errors" role="alert"></p>
+      <div class="btn-row end sheet-actions">
+        ${editing ? '<button type="button" class="btn ghost danger" data-delete>Eliminar</button>' : ''}
+        <button type="submit" class="btn primary grow">Guardar</button>
+      </div>
+    </form>`);
+
+  const form = root.querySelector('form');
+  const copEl = form.elements.cop;
+  const rateEl = root.querySelector('[data-rate]');
+  bindMoneyInput(copEl);
+
+  async function refreshRate() {
+    const mine = ++seq;
+    const date = form.elements.date.value;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
+    const trm = await getTrmOn(date);
+    if (mine !== seq) return;
+    rate = trm?.value || null;
+    paint();
+  }
+  function paint() {
+    const cents = parseUsdCents(form.elements.usd.value);
+    if (copAuto && rate && cents) copEl.value = money(cents / 100 * rate).replace(/[^\d.]/g, '');
+    else if (copAuto && !cents) copEl.value = '';
+    const cop = parseMoney(copEl.value);
+    const eff = cents && cop ? cop / (cents / 100) : null;
+    rateEl.textContent = rate
+      ? `TRM de esa fecha: ${fxRate(rate)}${eff ? ` · tasa usada: ${fxRate(eff)}` : ''}`
+      : 'No se pudo consultar la TRM (sin conexión): escribe el valor en pesos.';
+  }
+  form.elements.usd.addEventListener('input', paint);
+  copEl.addEventListener('input', () => { copAuto = false; paint(); });
+  form.elements.date.addEventListener('change', refreshRate);
+  refreshRate();
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    const rec = createTransaction({
+      ...t,
+      type: TX.INCOME,
+      usdCents: parseUsdCents(f.get('usd')),
+      amount: parseMoney(f.get('cop')),
+      categoryId: f.get('categoryId') || USD_INCOME_CATEGORY,
+      date: f.get('date') || todayStr(),
+      description: String(f.get('description') || ''),
+      loanId: null,
+    });
+    const errors = validateTransaction(rec);
+    if (!rec.usdCents) errors.unshift('Escribe cuántos dólares recibiste.');
+    if (errors.length) { root.querySelector('.errors').textContent = errors.join(' '); return; }
+    await store.put('transactions', rec);
+    closeSheet();
+    const where = monthKey(rec.date) === monthKey(todayStr()) ? '' : ` en ${monthLabel(monthKey(rec.date))}`;
+    toast(`Salario guardado${where} ✓`, { actionLabel: 'Deshacer', onAction: () => (editing ? store.put('transactions', tx) : store.remove('transactions', rec.id)) });
+  });
+  root.querySelector('[data-delete]')?.addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: '¿Eliminar este salario?',
+      message: 'Se borra el ingreso en pesos y los dólares salen del saldo de OnTop.',
+      ok: 'Eliminar', danger: true,
+    });
+    if (!ok) return;
+    await store.remove('transactions', t.id);
+    closeSheet();
+    toast('Salario eliminado', { actionLabel: 'Deshacer', onAction: () => store.put('transactions', { ...t, deleted: false }) });
+  });
+  form.elements.usd.focus();
+}
+
+/* ---------- Conversión a pesos (no es ingreso) ---------- */
+
+function convertSheet({ item = null, balanceCents = 0 }) {
+  const m = item || createUsdMove({ kind: USD.CONVERT, description: 'Conversión OnTop' });
+  const editing = !!item;
+  const trm = cachedTrm();
+  const root = openSheet(`
+    ${sheetHeader(editing ? 'Editar conversión' : 'Convertir dólares a pesos')}
+    <form class="form-grid" novalidate>
+      <div class="form-grid cols-2" style="align-items:start">
+        <label class="field"><span>Dólares convertidos (US$)</span>${usdInputHtml('cents', m.cents, 'Dólares convertidos')}
+          <small class="hint">Disponible: ${esc(usd(balanceCents + (editing ? m.cents : 0)))}</small></label>
+        <label class="field"><span>Pesos que llegaron</span>${moneyInputHtml({ name: 'cop', value: m.cop, label: 'Pesos que llegaron' })}
+          <small class="hint" data-est></small></label>
+      </div>
+      <p class="plan-line" data-rate></p>
+      <div class="form-grid cols-2">
+        <label class="field"><span>Descripción</span><input class="input" name="description" autocomplete="off" value="${esc(m.description)}"></label>
+        <label class="field"><span>Fecha</span><input class="input" type="date" name="date" value="${esc(m.date || todayStr())}"></label>
+      </div>
+      <p class="hint">No se suma como ingreso: el salario ya se contó cuando llegó. Escribe los pesos que de verdad te llegaron para ver la tasa real (con la comisión de OnTop).</p>
+      <p class="errors" role="alert"></p>
+      <div class="btn-row end sheet-actions">
+        ${editing ? '<button type="button" class="btn ghost danger" data-delete>Eliminar</button>' : ''}
+        <button type="submit" class="btn primary grow">Guardar</button>
+      </div>
+    </form>`);
+
+  const form = root.querySelector('form');
+  bindMoneyInput(form.elements.cop);
+  const paint = () => {
+    const cents = parseUsdCents(form.elements.cents.value);
+    const cop = parseMoney(form.elements.cop.value);
+    root.querySelector('[data-est]').textContent = trm && cents ? `A la TRM (${fxRate(trm.value)}) serían ${money(cents / 100 * trm.value)}` : '';
+    const r = cents && cop ? cop / (cents / 100) : null;
+    const gap = r && trm ? (r - trm.value) / trm.value : null;
+    root.querySelector('[data-rate]').innerHTML = r
+      ? `Tasa efectiva: <strong>${esc(fxRate(r))}</strong>${gap != null ? ` <span class="small muted">(${gap >= 0 ? '+' : ''}${(gap * 100).toFixed(1).replace('.', ',')} % vs. TRM)</span>` : ''}`
+      : '';
+  };
+  form.elements.cents.addEventListener('input', paint);
+  form.elements.cop.addEventListener('input', paint);
+  paint();
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    const rec = createUsdMove({ ...m, kind: USD.CONVERT, cents: parseUsdCents(f.get('cents')), cop: parseMoney(f.get('cop')), description: f.get('description'), date: f.get('date') });
+    const errors = validateUsdMove(rec);
+    if (errors.length) { root.querySelector('.errors').textContent = errors.join(' '); return; }
+    await store.put('usd', rec);
+    closeSheet();
+    const after = balanceCents + (editing ? m.cents : 0) - rec.cents;
+    toast(`Conversión guardada ✓${balanceNote(after)}`, { actionLabel: 'Deshacer', onAction: () => (editing ? store.put('usd', item) : store.remove('usd', rec.id)) });
+  });
+  root.querySelector('[data-delete]')?.addEventListener('click', async () => {
+    const ok = await confirmDialog({ title: '¿Eliminar esta conversión?', message: 'Los dólares vuelven al saldo de OnTop.', ok: 'Eliminar', danger: true });
+    if (!ok) return;
+    await store.remove('usd', m.id);
+    closeSheet();
+    toast('Conversión eliminada', { actionLabel: 'Deshacer', onAction: () => store.put('usd', { ...m, deleted: false }) });
+  });
+  form.elements.cents.focus();
+}
+
+/* ---------- Entradas y salidas que no son ingreso ---------- */
+
 function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
   const m = item || createUsdMove({ kind });
   let k = m.kind;
+  const hint = (kind) => (kind === USD.IN
+    ? 'Una entrada sube el saldo en dólares pero NO cuenta como ingreso (por ejemplo, el saldo que ya tenías). Para el salario usa “Recibí salario”.'
+    : 'Una salida baja el saldo en dólares sin pasar a pesos (comisiones, retiros, compras con la tarjeta en dólares).');
+  const placeholder = (kind) => (kind === USD.IN ? 'ej. Saldo inicial' : 'ej. Comisión OnTop, retiro, compra con tarjeta');
   const root = openSheet(`
     ${sheetHeader(item ? 'Editar movimiento en dólares' : 'Movimiento en dólares')}
     <form class="form-grid" novalidate>
@@ -122,9 +307,9 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
       </div>
       <label class="field"><span>Monto (US$)</span>${usdInputHtml('cents', m.cents, 'Monto en dólares')}</label>
       <label class="field"><span>Descripción</span>
-        <input class="input" name="description" autocomplete="off" value="${esc(m.description)}" placeholder="${esc(KIND[k].placeholder)}"></label>
+        <input class="input" name="description" autocomplete="off" value="${esc(m.description)}" placeholder="${esc(placeholder(k))}"></label>
       <label class="field"><span>Fecha</span><input class="input" type="date" name="date" value="${esc(m.date || todayStr())}"></label>
-      <p class="hint" data-hint>${esc(moveHint(k))}</p>
+      <p class="hint" data-hint>${esc(hint(k))}</p>
       <p class="errors" role="alert"></p>
       <div class="btn-row end sheet-actions">
         ${item ? '<button type="button" class="btn ghost danger" data-delete>Eliminar</button>' : ''}
@@ -138,8 +323,8 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
     if (!b) return;
     k = b.dataset.kind;
     root.querySelectorAll('[data-kind]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-    form.elements.description.placeholder = KIND[k].placeholder;
-    root.querySelector('[data-hint]').textContent = moveHint(k);
+    form.elements.description.placeholder = placeholder(k);
+    root.querySelector('[data-hint]').textContent = hint(k);
   });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -149,10 +334,9 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
     if (errors.length) { root.querySelector('.errors').textContent = errors.join(' '); return; }
     await store.put('usd', rec);
     closeSheet();
-    const before = balanceCents + (item ? (item.kind === USD.IN ? -item.cents : item.cents) : 0);
-    const after = before + (rec.kind === USD.IN ? rec.cents : -rec.cents);
-    toast(after < 0 ? `Guardado. Ojo: el saldo queda en ${usd(after)}` : 'Guardado ✓',
-      { actionLabel: 'Deshacer', onAction: () => (item ? store.put('usd', item) : store.remove('usd', rec.id)) });
+    const signed = (x) => (x.kind === USD.IN ? x.cents : -x.cents);
+    const after = balanceCents - (item ? signed(item) : 0) + signed(rec);
+    toast(`Guardado ✓${balanceNote(after)}`, { actionLabel: 'Deshacer', onAction: () => (item ? store.put('usd', item) : store.remove('usd', rec.id)) });
   });
   root.querySelector('[data-delete]')?.addEventListener('click', async () => {
     const ok = await confirmDialog({ title: '¿Eliminar este movimiento en dólares?', ok: 'Eliminar', danger: true });
@@ -162,105 +346,4 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
     toast('Movimiento eliminado', { actionLabel: 'Deshacer', onAction: () => store.put('usd', { ...m, deleted: false }) });
   });
   form.elements.cents.focus();
-}
-
-function moveHint(kind) {
-  return kind === USD.IN
-    ? 'Una entrada aumenta el saldo en dólares. No cuenta como ingreso en pesos hasta que conviertas.'
-    : 'Una salida baja el saldo en dólares sin pasar a pesos (comisiones, retiros, compras con la tarjeta en dólares).';
-}
-
-/* ---------- Conversiones ---------- */
-
-/**
- * Hoja de conversión a pesos (crear o editar). También se abre al tocar una conversión en Movimientos.
- * @param {object} opts
- * @param {object} opts.data  datos cargados por app.js (categories, catMap, transactions…)
- * @param {object} [opts.tx]  ingreso con usdCents a editar
- * @param {number} [opts.balanceCents] saldo actual en dólares (para avisar si queda negativo)
- */
-export function openConversion({ data, tx = null, balanceCents }) {
-  const editing = !!tx;
-  const t = tx || createTransaction({ type: TX.INCOME, categoryId: USD_CONVERT_CATEGORY, description: 'Conversión OnTop' });
-  const balance = balanceCents ?? usdAccount({ moves: data.usd, transactions: data.transactions }).balanceCents;
-  const incomeCats = data.categories.filter((c) => c.type === TX.INCOME);
-  const trm = cachedTrm();
-
-  const root = openSheet(`
-    ${sheetHeader(editing ? 'Editar conversión' : 'Convertir dólares a pesos')}
-    <form class="form-grid" novalidate>
-      <div class="form-grid cols-2" style="align-items:start">
-        <label class="field"><span>Dólares convertidos (US$)</span>${usdInputHtml('usd', t.usdCents, 'Dólares convertidos')}
-          <small class="hint">Disponible: ${esc(usd(balance + (editing ? t.usdCents : 0)))}</small></label>
-        <label class="field"><span>Pesos recibidos</span>${moneyInputHtml({ name: 'cop', value: t.amount, label: 'Pesos recibidos' })}
-          <small class="hint" data-est></small></label>
-      </div>
-      <p class="plan-line" data-rate></p>
-      <div class="form-grid cols-2">
-        <label class="field"><span>Registrar el ingreso en</span>
-          <select class="input" name="categoryId">${incomeCats.map((c) => `<option value="${esc(c.id)}" ${c.id === t.categoryId ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select></label>
-        <label class="field"><span>Fecha</span><input class="input" type="date" name="date" value="${esc(t.date || todayStr())}"></label>
-      </div>
-      <label class="field"><span>Descripción</span><input class="input" name="description" autocomplete="off" value="${esc(t.description)}"></label>
-      <p class="hint">Escribe los pesos que de verdad te llegaron: así la tasa ya incluye la comisión de OnTop. Se registra como ingreso del mes de la fecha.</p>
-      <p class="errors" role="alert"></p>
-      <div class="btn-row end sheet-actions">
-        ${editing ? '<button type="button" class="btn ghost danger" data-delete>Eliminar</button>' : ''}
-        <button type="submit" class="btn primary grow">Guardar</button>
-      </div>
-    </form>`);
-
-  const form = root.querySelector('form');
-  const copEl = form.elements.cop;
-  bindMoneyInput(copEl);
-  const paint = () => {
-    const cents = parseUsdCents(form.elements.usd.value);
-    const cop = parseMoney(copEl.value);
-    root.querySelector('[data-est]').textContent = trm && cents
-      ? `A la TRM (${fxRate(trm.value)}) serían ${money(cents / 100 * trm.value)}` : '';
-    const r = cents && cop ? cop / (cents / 100) : null;
-    const gap = r && trm ? (r - trm.value) / trm.value : null;
-    root.querySelector('[data-rate]').innerHTML = r
-      ? `Tasa efectiva: <strong>${esc(fxRate(r))}</strong>${gap != null ? ` <span class="small muted">(${gap >= 0 ? '+' : ''}${(gap * 100).toFixed(1).replace('.', ',')} % vs. TRM)</span>` : ''}`
-      : '';
-  };
-  form.elements.usd.addEventListener('input', paint);
-  copEl.addEventListener('input', paint);
-  paint();
-
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const f = new FormData(form);
-    const rec = createTransaction({
-      ...t,
-      type: TX.INCOME,
-      usdCents: parseUsdCents(f.get('usd')),
-      amount: parseMoney(f.get('cop')),
-      categoryId: f.get('categoryId') || USD_CONVERT_CATEGORY,
-      date: f.get('date') || todayStr(),
-      description: String(f.get('description') || ''),
-      loanId: null,
-    });
-    const errors = validateTransaction(rec);
-    if (!rec.usdCents) errors.unshift('Escribe cuántos dólares convertiste.');
-    if (errors.length) { root.querySelector('.errors').textContent = errors.join(' '); return; }
-    await store.put('transactions', rec);
-    closeSheet();
-    const left = balance + (editing ? t.usdCents : 0) - rec.usdCents;
-    const msg = monthKey(rec.date) === monthKey(todayStr()) ? 'Conversión guardada ✓' : `Conversión guardada en ${monthLabel(monthKey(rec.date))} ✓`;
-    toast(left < 0 ? `${msg} Ojo: el saldo en dólares queda en ${usd(left)}` : msg,
-      { actionLabel: 'Deshacer', onAction: () => (editing ? store.put('transactions', tx) : store.remove('transactions', rec.id)) });
-  });
-  root.querySelector('[data-delete]')?.addEventListener('click', async () => {
-    const ok = await confirmDialog({
-      title: '¿Eliminar esta conversión?',
-      message: 'Se borra el ingreso en pesos y los dólares vuelven al saldo de OnTop.',
-      ok: 'Eliminar', danger: true,
-    });
-    if (!ok) return;
-    await store.remove('transactions', t.id);
-    closeSheet();
-    toast('Conversión eliminada', { actionLabel: 'Deshacer', onAction: () => store.put('transactions', { ...t, deleted: false }) });
-  });
-  form.elements.usd.focus();
 }

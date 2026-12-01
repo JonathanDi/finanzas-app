@@ -181,9 +181,11 @@ loanStatus({loans, transactions, today}) → [{...loan, paid, balance, progress 
   // (recortado al mes) en o después de hoy y posterior al desembolso; sin día de pago = dueDate; nunca
   // después de dueDate; null si el saldo es 0 o está marcado como pagado.
   // installmentPendingThisMonth: min(cuota − pagado este mes, saldo); 0 si el préstamo empezó después del día de pago del mes.
-usdAccount({moves, transactions, month?}) → {balanceCents, inCents, outCents, convertedCents, copReceived,
-  avgRate, lastRate, month:{inCents, convertedCents, cop, avgRate}, rows /*más reciente primero, con balanceAfter*/}
-  // Store `usd`: {id, kind:'in'|'out', cents, date, description}. Conversión = ingreso COP con `usdCents` > 0.
+usdAccount({moves, transactions, month?}) → {balanceCents, receivedCents, receivedCop, convertedCents, convertedCop,
+  avgConvertRate, month:{receivedCents, receivedCop, convertedCents, convertedCop, avgConvertRate},
+  rows /*más reciente primero, con balanceAfter*/}
+  // Salario en dólares = ingreso COP con `usdCents` > 0 (amount = valor a la TRM del día): cuenta en el balance.
+  // Store `usd`: {id, kind:'in'|'out'|'convert', cents, cop /*solo convert*/, date, description}; ninguno es ingreso.
 loansSummary(loanStatusList) → {owed, owedToMe, activeCount, pendingInstallmentsThisMonth /*solo recibidos*/,
   nextPayment:{loanId, person, date, amount}|null}
 wishPlan({item, today}) → {active, monthly, startMonth, remaining, monthsNeeded|null, etaMonth|null,

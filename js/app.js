@@ -217,8 +217,8 @@ function bindGlobalEvents() {
     const edit = e.target.closest('[data-edit-tx]');
     if (edit) {
       const tx = state.data.transactions.find((t) => t.id === edit.dataset.editTx);
-      // Las conversiones de dólares se editan en su propia hoja (dólares + pesos + tasa).
-      if (tx?.usdCents > 0) dollars.openConversion({ data: state.data, tx });
+      // Los ingresos recibidos en dólares se editan en su propia hoja (dólares + valor en pesos).
+      if (tx?.usdCents > 0) dollars.openReceipt({ data: state.data, tx });
       else if (tx) quickAdd({ tx });
       return;
     }

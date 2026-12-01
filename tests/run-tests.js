@@ -674,40 +674,46 @@ test('parseUsdCents: formatos colombianos y gringos', () => {
 });
 
 test('createUsdMove / validateUsdMove y usdCents en movimientos', () => {
-  const m = createUsdMove({ kind: 'raro', cents: -1500.4, description: '  Salario  ' });
-  assertDeep([m.kind, m.cents, m.description, m.deleted], ['in', 1500, 'Salario', false]);
+  const m = createUsdMove({ kind: 'raro', cents: -1500.4, description: '  Saldo  ' });
+  assertDeep([m.kind, m.cents, m.cop, m.description, m.deleted], ['in', 1500, 0, 'Saldo', false]);
   assertEqual(createUsdMove({ kind: 'out' }).kind, 'out');
+  assertDeep([createUsdMove({ kind: 'convert', cents: 100, cop: 3500.4 }).kind, createUsdMove({ kind: 'convert', cop: -3500.4 }).cop], ['convert', 3500]);
   assert(validateUsdMove(createUsdMove({})).length > 0, 'monto 0 inválido');
   assertDeep(validateUsdMove(createUsdMove({ cents: 100, date: '2026-11-30' })), []);
+  assert(validateUsdMove(createUsdMove({ kind: 'convert', cents: 100, date: '2026-11-30' })).length > 0, 'conversión sin pesos inválida');
+  assertDeep(validateUsdMove(createUsdMove({ kind: 'convert', cents: 100, cop: 3500, date: '2026-11-30' })), []);
   assertEqual(createTransaction({ amount: 1000 }).usdCents, 0, 'movimientos viejos sin usdCents → 0');
   assertEqual(createTransaction({ amount: 1000, usdCents: 12345 }).usdCents, 12345);
   assert(SYNCED_STORES.includes('usd'), 'la cuenta en dólares se sincroniza');
 });
 
-test('usdAccount: saldo, conversiones, tasa y totales del mes', () => {
+test('usdAccount: salario recibido (ingreso), conversiones (no ingreso), saldo y tasas', () => {
   const moves = [
     createUsdMove({ id: 'i0', kind: 'in', cents: 50000, date: '2026-10-31', description: 'Saldo inicial' }),
-    createUsdMove({ id: 'i1', kind: 'in', cents: 300000, date: '2026-11-15', description: 'Salario' }),
+    createUsdMove({ id: 'c1', kind: 'convert', cents: 100000, cop: 3480000, date: '2026-11-16' }),
     createUsdMove({ id: 'o1', kind: 'out', cents: 1000, date: '2026-11-16', description: 'Comisión' }),
+    createUsdMove({ id: 'c0', kind: 'convert', cents: 20000, cop: 700000, date: '2026-10-31' }),
     createUsdMove({ id: 'gone', kind: 'in', cents: 999999, date: '2026-11-16', deleted: true }),
   ];
   const txs = [
-    createTransaction({ id: 'c1', type: 'income', amount: 3480000, usdCents: 100000, date: '2026-11-16', categoryId: 'salario' }),
-    createTransaction({ id: 'c0', type: 'income', amount: 700000, usdCents: 20000, date: '2026-10-31', categoryId: 'salario' }),
+    createTransaction({ id: 's1', type: 'income', amount: 10440000, usdCents: 300000, date: '2026-11-15', categoryId: 'salario' }),
     createTransaction({ id: 'x', type: 'expense', amount: 5000, usdCents: 100, date: '2026-11-16' }),   // gasto: no cuenta
-    createTransaction({ id: 'n', type: 'income', amount: 9000, date: '2026-11-16' }),                   // ingreso normal
+    createTransaction({ id: 'n', type: 'income', amount: 9000, date: '2026-11-16' }),                   // ingreso normal en pesos
   ];
   const a = usdAccount({ moves, transactions: txs, month: '2026-11' });
-  assertEqual(a.balanceCents, 50000 + 300000 - 1000 - 100000 - 20000, 'saldo');
-  assertDeep([a.inCents, a.outCents, a.convertedCents, a.copReceived], [350000, 1000, 120000, 4180000]);
-  assertClose(a.avgRate, 4180000 / 1200, 1e-9, 'tasa promedio');
-  assertClose(a.lastRate, 3480, 1e-9, 'última tasa');
-  assertDeep([a.month.inCents, a.month.convertedCents, a.month.cop], [300000, 100000, 3480000]);
-  assertClose(a.month.avgRate, 3480, 1e-9);
-  assertDeep(a.rows.map((r) => r.id), ['o1', 'c1', 'i1', 'c0', 'i0'], 'más reciente primero; misma fecha: entrada, conversión, salida');
+  assertEqual(a.balanceCents, 50000 + 300000 - 100000 - 1000 - 20000, 'saldo');
+  assertDeep([a.receivedCents, a.receivedCop, a.convertedCents, a.convertedCop], [300000, 10440000, 120000, 4180000]);
+  assertClose(a.avgConvertRate, 4180000 / 1200, 1e-9, 'tasa promedio de conversión');
+  assertDeep([a.month.receivedCents, a.month.receivedCop, a.month.convertedCents, a.month.convertedCop], [300000, 10440000, 100000, 3480000]);
+  assertClose(a.month.avgConvertRate, 3480, 1e-9);
+  assertDeep(a.rows.map((r) => r.id), ['o1', 'c1', 's1', 'c0', 'i0'], 'más reciente primero; misma fecha: lo que entra, conversión, salida');
   assertDeep(a.rows.map((r) => r.balanceAfter), [229000, 230000, 330000, 30000, 50000], 'saldo después de cada uno');
+  assertClose(a.rows.find((r) => r.id === 's1').rate, 3480, 1e-9, 'tasa del salario = pesos / dólares');
   const empty = usdAccount({ moves: undefined, transactions: undefined });
-  assertDeep([empty.balanceCents, empty.avgRate, empty.rows.length, empty.month.avgRate], [0, null, 0, null]);
+  assertDeep([empty.balanceCents, empty.avgConvertRate, empty.rows.length, empty.month.avgConvertRate], [0, null, 0, null]);
+  // Contable: la conversión no es ingreso; el salario sí (monthSummary solo ve transacciones).
+  const s = monthSummary({ transactions: txs, budgets: [], categories: [], month: '2026-11', today: '2026-11-20' });
+  assertEqual(s.income, 10440000 + 9000, 'ingreso del mes = salario valorado + otros ingresos en pesos');
 });
 
 run();

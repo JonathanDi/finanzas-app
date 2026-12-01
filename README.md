@@ -17,7 +17,7 @@ Funciona en el celular (instalable como app) y en el PC (dashboard con más grá
 | Presupuesto | Presupuesto mensual por categoría, copiar del mes anterior |
 | Deseos | Lista de compras deseadas, plan de ahorro mensual por deseo (calculadora), abonos y avance vs. plan |
 | Préstamos | Lo que te prestaron y lo que prestaste: saldo, cuotas, próximo pago, historial de pagos |
-| Dólares | Saldo en dólares de OnTop (valorado a la TRM oficial), entradas, salidas y conversiones a pesos con su tasa efectiva |
+| Dólares | Saldo en dólares de OnTop (valorado a la TRM oficial), salario recibido (cuenta como ingreso en pesos), conversiones con su tasa real, entradas y salidas |
 | Análisis | Tendencia de 6 meses, categoría × mes, patrón semanal, gastos sin presupuesto |
 | Ajustes | Sincronización, metas, categorías, respaldo/importación (los cambios se guardan solos) |
 
@@ -56,7 +56,8 @@ excluida de git.
 Al cambiar archivos de la app, sube `VERSION` en `sw.js` para que los dispositivos descarguen la
 versión nueva. Arquitectura y contratos entre módulos: [ARCHITECTURE.md](ARCHITECTURE.md).
 
-**Dólares (OnTop):** el salario que llega en dólares no cuenta como ingreso hasta convertirlo (el presupuesto
-es en pesos). Las entradas y salidas en dólares solo mueven el saldo de OnTop; cada conversión se registra
-como ingreso en pesos (por defecto en *Salario*) con los dólares convertidos, así la tasa efectiva ya incluye
-la comisión. La TRM del día viene de datos.gov.co y solo sirve para estimar cuánto vale el saldo en pesos.
+**Dólares (OnTop):** el salario cuenta como ingreso el día que llega a OnTop, valorado en pesos a la TRM de
+ese día (se calcula solo y se puede corregir), así el balance del mes y el ahorro reflejan lo ganado aunque los
+dólares sigan sin convertir. Convertir a pesos no suma otro ingreso: solo cambia de bolsillo y guarda los pesos
+que llegaron para mostrar la tasa real (con la comisión de OnTop). Las entradas que no son ingreso (el saldo que
+ya tenías) y las salidas (comisiones, retiros) solo mueven el saldo en dólares. La TRM viene de datos.gov.co.

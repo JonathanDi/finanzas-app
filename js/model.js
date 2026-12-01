@@ -11,13 +11,15 @@ export const SYNCED_STORES = Object.freeze(['transactions', 'categories', 'budge
 export const LOAN = Object.freeze({ RECEIVED: 'received', GIVEN: 'given' });
 export const LOAN_CATEGORY = Object.freeze({ [LOAN.RECEIVED]: 'pago-prestamo', [LOAN.GIVEN]: 'cobro-prestamo' });
 
-// Cuenta en dólares (OnTop). Regla contable: el presupuesto es en pesos y por caja, así que los
-// dólares que entran a OnTop NO son ingreso todavía (son un saldo, como un ahorro en otra moneda).
-// El ingreso aparece al convertirlos: una conversión es un movimiento de ingreso en COP (por defecto
-// en 'salario') con `usdCents` = dólares convertidos; la tasa efectiva es amount / (usdCents / 100).
-// Las entradas y salidas de dólares que no tocan los pesos van en el store 'usd' (montos en centavos).
-export const USD = Object.freeze({ IN: 'in', OUT: 'out' });
-export const USD_CONVERT_CATEGORY = 'salario';
+// Cuenta en dólares (OnTop). Regla contable: el ingreso se reconoce cuando el salario LLEGA a OnTop,
+// valorado en pesos a la TRM de ese día (así el balance del mes refleja lo ganado, aunque los dólares
+// sigan sin convertir). Ese ingreso es un movimiento normal en COP con `usdCents` = dólares recibidos.
+// Convertir a pesos NO es ingreso (ya se contó): solo cambia de bolsillo y va en el store 'usd' como
+// 'convert' con los pesos que llegaron (sirve para la tasa real). Los demás movimientos del store
+// ('in' = saldo inicial u otra entrada que no es ingreso, 'out' = comisión, retiro) solo mueven el saldo.
+// Montos en centavos de USD.
+export const USD = Object.freeze({ IN: 'in', OUT: 'out', CONVERT: 'convert' });
+export const USD_INCOME_CATEGORY = 'salario';
 
 // Categorías por defecto. Las primeras 11 vienen de la pestaña "General" del Excel.
 // keywords: palabras (normalizadas, sin tildes) que disparan la auto-categorización.
@@ -123,7 +125,7 @@ export function createTransaction(p = {}) {
     description: (p.description || '').trim(),
     tags: Array.isArray(p.tags) ? p.tags : [],
     loanId: p.loanId || null,   // préstamo al que abona (opcional; registros viejos no lo traen)
-    usdCents: Math.abs(toInt(p.usdCents)),   // > 0: ingreso por conversión de dólares (centavos de USD)
+    usdCents: Math.abs(toInt(p.usdCents)),   // > 0: ingreso recibido en dólares (centavos de USD); amount = su valor en COP
     createdAt: p.createdAt || t,
     updatedAt: p.updatedAt || t,
     deleted: !!p.deleted,
@@ -202,13 +204,14 @@ export function createLoan(p = {}) {
   };
 }
 
-/** Movimiento de la cuenta en dólares que no pasa a pesos: entrada (salario, saldo inicial) o salida (comisión, retiro). */
+/** Movimiento de la cuenta en dólares que no es ingreso: entrada (saldo inicial), salida (comisión, retiro) o conversión a pesos. */
 export function createUsdMove(p = {}) {
   const t = nowISO();
   return {
     id: p.id || newId(),
-    kind: p.kind === USD.OUT ? USD.OUT : USD.IN,
+    kind: [USD.OUT, USD.CONVERT].includes(p.kind) ? p.kind : USD.IN,
     cents: Math.abs(toInt(p.cents)),             // centavos de USD (enteros: sin errores de punto flotante)
+    cop: Math.abs(toInt(p.cop)),                 // solo 'convert': pesos que llegaron
     date: p.date || todayStr(),
     description: (p.description || '').trim(),
     createdAt: p.createdAt || t,
@@ -235,7 +238,8 @@ export function validateUsdMove(m) {
   const errors = [];
   if (!m.cents || m.cents <= 0) errors.push('El monto en dólares debe ser mayor que 0.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(m.date || '')) errors.push('Fecha inválida.');
-  if (![USD.IN, USD.OUT].includes(m.kind)) errors.push('Tipo inválido.');
+  if (![USD.IN, USD.OUT, USD.CONVERT].includes(m.kind)) errors.push('Tipo inválido.');
+  if (m.kind === USD.CONVERT && !(m.cop > 0)) errors.push('Escribe los pesos que recibiste.');
   return errors;
 }
 

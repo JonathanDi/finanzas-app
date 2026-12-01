@@ -258,7 +258,7 @@ const csvCell = (v) => {
 
 /** CSV separado por ';' (Excel en español) con BOM para que abra bien las tildes. */
 export function transactionsCsv(transactions, catMap) {
-  const head = ['fecha', 'tipo', 'categoria', 'descripcion', 'monto', 'prestamo_id', 'usd_convertidos'];
+  const head = ['fecha', 'tipo', 'categoria', 'descripcion', 'monto', 'prestamo_id', 'usd_recibidos'];
   const rows = [...transactions]
     .sort((a, b) => a.date.localeCompare(b.date))
     .map((t) => [t.date, t.type === TX.INCOME ? 'ingreso' : 'gasto', catMap.get(t.categoryId)?.name || t.categoryId, t.description, t.amount, t.loanId || '', t.usdCents > 0 ? (t.usdCents / 100).toFixed(2).replace('.', ',') : '']);

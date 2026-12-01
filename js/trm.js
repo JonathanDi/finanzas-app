@@ -45,3 +45,32 @@ async function fetchTrm(today) {
     clearTimeout(timer);
   }
 }
+
+const BY_DATE_KEY = 'finanzas.trmPorFecha';
+
+/**
+ * TRM vigente en una fecha pasada o de hoy ('YYYY-MM-DD'), para valorar en pesos un ingreso en dólares.
+ * Usa la guardada de esa fecha; sin red devuelve la TRM más reciente guardada (approx:true) o null.
+ */
+export async function getTrmOn(date) {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(BY_DATE_KEY) || '{}') || {}; } catch { /* sin almacenamiento */ }
+  if (saved[date] > 0) return { value: saved[date], date };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  try {
+    const q = new URLSearchParams({ $where: `vigenciadesde <= '${date}T23:59:59'`, $order: 'vigenciadesde DESC', $limit: '1' });
+    const res = await fetch(`https://www.datos.gov.co/resource/32sa-8pi3.json?${q}`, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(String(res.status));
+    const value = Number((await res.json())[0]?.valor);
+    if (!(value > 0)) throw new Error('sin TRM');
+    saved[date] = value;
+    try { localStorage.setItem(BY_DATE_KEY, JSON.stringify(Object.fromEntries(Object.entries(saved).slice(-400)))); } catch { /* sin almacenamiento */ }
+    return { value, date };
+  } catch {
+    const c = cachedTrm();
+    return c ? { value: c.value, date: c.date, approx: true } : null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
