@@ -6,7 +6,7 @@ import { TX, createBudget } from '../model.js';
 import { previousMonth, wishPlansSummary } from '../analytics.js';
 import { esc, money, moneyShort, pct, monthLabel, MONTHS } from '../format.js';
 import {
-  monthNav, viewHead, meter, statusTag, catIcon, moneyInputHtml, bindMoneyInput, parseMoney, toast, confirmDialog, autoSave,
+  viewHead, meter, statusTag, catIcon, moneyInputHtml, bindMoneyInput, parseMoney, toast, confirmDialog, autoSave,
 } from './components.js';
 import { summarize } from './home.js';
 
@@ -25,7 +25,7 @@ export function render(el, ctx) {
   const usedTotal = total ? s.expense / total : null;
 
   el.innerHTML = `
-    ${viewHead('Presupuesto', monthNav(ctx.month, ctx.maxMonth))}
+    ${viewHead('Presupuesto')}
     <div class="dash">
       <section class="card span-4 plan-card" aria-labelledby="plan-title">
         <div class="card-head"><h2 id="plan-title">Plan del mes</h2></div>

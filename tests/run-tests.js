@@ -9,11 +9,12 @@ import {
 import {
   monthSummary, dailySeries, monthlyTrend, categoryMonthlyMatrix, weekdayPattern,
   averageMonthlyNet, wishlistPlan, previousMonth, spendingByCategory, loanStatus, loansSummary,
-  wishPlan, wishPlansSummary, usdAccount, usdFeesMonthly,
+  wishPlan, wishPlansSummary, usdAccount, usdFeesMonthly, liquidity, usdPosition, healthMetrics,
 } from '../js/analytics.js';
 import { usd, usdPlain } from '../js/format.js';
 import { mergeSettings } from '../js/sync.js';
 import { computeAlerts } from '../js/alerts.js';
+import { dueRecurring, applyRecurring, recurringId } from '../js/recurring.js';
 import { parseQuickEntry, suggestCategory, normalize } from '../js/categorizer.js';
 import * as fx from './fixtures.js';
 
@@ -744,6 +745,76 @@ test('usdFeesMonthly: fees por mes en pesos (gastos ligados) y dólares', () => 
     createTransaction({ id: 'z', amount: 999, categoryId: 'otros', date: '2026-11-10' })];
   const f = usdFeesMonthly({ moves, transactions: txs, endMonth: '2026-11', months: 3 });
   assertDeep(f.map((x) => [x.month, x.feeCop, x.feeCents]), [['2026-09', 0, 0], ['2026-10', 3500, 100], ['2026-11', 17000, 500]]);
+});
+
+test('dueRecurring: repeticiones mensuales desde el mes siguiente, recortando el día', () => {
+  const t = { id: 'a', recurring: true, amount: 1000, day: 31, startMonth: '2026-01', type: 'expense' };
+  const due = dueRecurring([t], '2026-04-30');
+  assertDeep(due.map((d) => d.date), ['2026-02-28', '2026-03-31', '2026-04-30']);
+  assertEqual(due[0].id, recurringId('a', '2026-02'));
+  assertDeep(dueRecurring([t], '2026-04-29').map((d) => d.date), ['2026-02-28', '2026-03-31'], 'abril aún no llega al día 30');
+});
+
+test('dueRecurring: ignora no recurrentes, sin monto y limita el retraso a 12 meses', () => {
+  const base = { recurring: true, amount: 5, day: 1, startMonth: '2020-01' };
+  assertEqual(dueRecurring([{ ...base, id: 'x', recurring: false }], '2026-04-10').length, 0);
+  assertEqual(dueRecurring([{ ...base, id: 'y', amount: 0 }], '2026-04-10').length, 0);
+  assertEqual(dueRecurring([{ ...base, id: 'z' }], '2026-04-10').length, 13, 'de 2025-04 a 2026-04');
+});
+
+test('applyRecurring es idempotente y respeta lo borrado', async () => {
+  const t = { id: 'r', recurring: true, amount: 700, day: 5, startMonth: '2026-01', type: 'expense', categoryId: 'claro', name: 'Claro' };
+  const db = new Map();
+  const io = { templates: [t], today: '2026-03-10', getTx: async (id) => db.get(id), putTx: async (tx) => { db.set(tx.id, tx); } };
+  assertEqual(await applyRecurring(io), 2);
+  assertEqual(await applyRecurring(io), 0, 'segunda corrida no duplica');
+  db.set(recurringId('r', '2026-02'), { id: recurringId('r', '2026-02'), deleted: true });
+  assertEqual(await applyRecurring(io), 0, 'un borrado no se regenera');
+  assertEqual(db.get(recurringId('r', '2026-03')).amount, 700);
+});
+
+test('liquidity: pesos reales (sin lo que vive en dólares) + préstamos + conversiones', () => {
+  const tx = [
+    createTransaction({ id: 'i', type: 'income', amount: 1000000, date: '2026-11-01' }),
+    createTransaction({ id: 'e', type: 'expense', amount: 300000, date: '2026-11-02' }),
+    createTransaction({ id: 'sal', type: 'income', amount: 3500000, usdCents: 100000, date: '2026-11-03' }),   // llega en USD
+    createTransaction({ id: 'fee', type: 'expense', amount: 17000, date: '2026-11-04', usdMoveId: 'c' }),      // pagado desde USD
+    createTransaction({ id: 'fut', type: 'expense', amount: 999, date: '2026-12-31' }),
+  ];
+  const moves = [createUsdMove({ id: 'c', kind: 'convert', cents: 50000, cop: 1700000, date: '2026-11-05' }),
+    createUsdMove({ id: 'b', kind: 'in', cents: 10000, cop: 350000, date: '2026-11-06' })];
+  const loans = [createLoan({ id: 'l1', direction: 'received', person: 'A', principal: 200000, date: '2026-11-01' }),
+    createLoan({ id: 'l2', direction: 'given', person: 'B', principal: 50000, date: '2026-11-02' })];
+  // 100.000 inicial + 1.000.000 − 300.000 + 1.700.000 − 350.000 + 200.000 − 50.000
+  assertEqual(liquidity({ transactions: tx, usd: moves, loans, openingBalance: 100000, today: '2026-11-30' }), 2300000);
+});
+
+test('usdPosition: costo promedio ponderado y ganancia no realizada', () => {
+  const tx = [createTransaction({ id: 's', type: 'income', amount: 3600000, usdCents: 100000, date: '2026-10-01' })];   // US$1.000 a 3.600
+  const moves = [createUsdMove({ id: 'b', kind: 'in', cents: 100000, cop: 3800000, date: '2026-11-01' }),             // US$1.000 a 3.800
+    createUsdMove({ id: 'o', kind: 'in', cents: 5000, date: '2026-11-02' })];                                       // saldo inicial sin costo
+  const p = usdPosition({ moves, transactions: tx, rate: 4000 });
+  assertEqual(p.avgCost, 3700);
+  assertEqual(p.investedCop, 7400000);
+  assertEqual(p.balanceCents, 205000);
+  assertEqual(Math.round(p.value), 8200000);
+  assertEqual(Math.round(p.pnl), Math.round(2050 * (4000 - 3700)));
+  assertEqual(usdPosition({ moves: [], transactions: [], rate: 4000 }).avgCost, null);
+});
+
+test('healthMetrics: ahorro, meses de supervivencia y categoría que más subió', () => {
+  const m = (id, type, amount, date, categoryId) => createTransaction({ id, type, amount, date, categoryId });
+  const tx = [
+    m('a1', 'expense', 100000, '2026-09-10', 'mercado'), m('a2', 'expense', 300000, '2026-10-10', 'mercado'), m('a3', 'expense', 100000, '2026-10-11', 'ropa'),
+    m('n1', 'income', 2000000, '2026-11-01', 'salario'), m('n2', 'expense', 600000, '2026-11-10', 'mercado'), m('n3', 'expense', 130000, '2026-11-11', 'ropa'),
+  ];
+  const cats = [{ id: 'mercado', name: 'Mercado', icon: '🛒' }, { id: 'ropa', name: 'Ropa', icon: '👕' }];
+  const h = healthMetrics({ transactions: tx, categories: cats, month: '2026-11', liquid: 3000000 });
+  assertEqual(Math.round(h.savingsRate * 1000), 635, '(2.000.000 − 730.000) / 2.000.000');
+  assertEqual(h.avgMonthlyExpense, 250000, 'promedio de sept (100.000) y oct (400.000)');
+  assertEqual(h.runwayMonths, 12);
+  assertEqual(h.topChange.categoryId, 'mercado', 'mercado +100 % (ropa solo +30 %)');
+  assertEqual(healthMetrics({ transactions: [], categories: [], month: '2026-11', liquid: 0 }).topChange, null);
 });
 
 run();

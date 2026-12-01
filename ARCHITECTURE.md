@@ -218,6 +218,20 @@ suggestCategory(description, {categories, transactions}) → {categoryId|null, c
 normalize(text) → string // minúsculas, sin tildes, sin números
 ```
 
+## Plantillas y recurrentes (`js/recurring.js`)
+Ajuste sincronizado `templates` (lista; LWW por clave como el resto de preferencias): `{id, name, type, amount, categoryId, description, quick, recurring, day, startMonth}`.
+`quick` = botón de 1 toque en "Nuevo movimiento"; `recurring` = se registra solo cada mes desde el mes siguiente a `startMonth` (día recortado al fin de mes, retraso máx. 12 meses).
+Id determinista `rec:<plantilla>:<YYYY-MM>` → idempotente entre dispositivos y un borrado no se regenera. `app.js` lo aplica al abrir y al volver a la app.
+"Nuevo movimiento": Gasto (coral) · Ingreso (verde) · Divisa (azul, abre la conversión USD→COP de Dólares: no es gasto ni ingreso). `Enter` guarda, `Esc` cierra, `Ctrl/Cmd+Enter` guarda y crea otro.
+
+## Inicio, dólares y salud financiera (Fases 3-4)
+- `analytics.liquidity` = Balance disponible real: `openingBalance` (ajuste sincronizado) + ingresos − gastos + préstamos movidos + pesos de conversiones − pesos pagados al comprar dólares. Lo que vive en USD (salario con `usdCents`, gastos/fees con `usdMoveId`) no cuenta hasta convertirse.
+- `analytics.usdPosition`: costo promedio ponderado = (salarios en pesos a la TRM + entradas con `cop` pagados) / USD correspondientes; ganancia no realizada = saldo × (tasa − costo). Tasa = `usdRate` (escrita a mano en Dólares) o TRM (`trm.effectiveRate`). Una entrada USD con `cop` > 0 es una compra; sin `cop` es saldo inicial sin costo conocido.
+- `analytics.healthMetrics`: tasa de ahorro, meses de supervivencia (liquidez / gasto mensual promedio de hasta 3 meses cerrados) y categoría que más subió (≥ $10.000 y % mayor).
+- Inicio: 4 KPI (Disponible real, Flujo neto, Patrimonio USD, Ejecución de presupuesto con marca del día) + Por pagar, Ahorro y Deudas. Estado vacío: "Registrar mi primer movimiento" y "Cargar datos de prueba" (`js/demo.js`: ids `demo-*`, ≈30 movimientos, 2 préstamos, 2 compras de dólares; banner "Borrar datos de prueba"; avisa si la sincronización está conectada).
+- Préstamos: "Deudas (yo debo)" y "Cuentas por cobrar (me deben)"; "Registrar abono" crea el movimiento vinculado y el saldo se recalcula (saldo = total − Σ pagos vinculados).
+- UI: `font-variant-numeric: tabular-nums` global, rellenos de botón AA (`--accent-fill`, `--danger-fill`, `--good-fill`, ≥ 4,5:1 con texto blanco), `pct()` con coma decimal.
+
 ## UX
 - **Celular** (<1024px, diseñado para iPhone 13 Pro 390×844): barra de pestañas inferior (Inicio, Movimientos,
   Presupuesto, Deseos, **Más** → `#/mas` con Préstamos, Análisis y Ajustes; "Más" queda activo en esas rutas),
@@ -234,7 +248,8 @@ normalize(text) → string // minúsculas, sin tildes, sin números
   con teclado, `components.fitToKeyboard` ajusta la hoja al `visualViewport` (variables `--kb` y `--vvh`).
 - **PC** (≥1024px): barra lateral, dashboard en grilla con más gráficas (diario acumulado vs
   presupuesto, donut por categoría, tendencia 6 meses, matriz categoría×mes, patrón por día de semana).
-- Vistas: `#/` Inicio · `#/movimientos` · `#/presupuesto` · `#/deseos` · `#/prestamos` · `#/analisis` · `#/ajustes` · `#/mas` (menú "Más" del celular).
+- Vistas (5 secciones): `#/` Inicio · `#/movimientos` · `#/planificacion?t=presupuesto|deseos` · `#/patrimonio?t=prestamos|dolares` · `#/analisis`; Ajustes `#/ajustes` (engranaje de la barra superior). Las rutas anteriores (`#/presupuesto`, `#/deseos`, `#/prestamos`, `#/dolares`, `#/mas`) se redirigen (`LEGACY` en `app.js`).
+- **Barra superior**: selector de mes global (solo en Inicio, Movimientos, Presupuesto y Análisis), Modo privacidad (ojo, `Shift+P`; `setPrivacy` en `format.js` enmascara `money`/`moneyShort`/`usd` como ••••; se guarda en localStorage del dispositivo), estado de almacenamiento (botón Local/Sincronizar → `ui/storage.js`: uso de espacio, último respaldo, exportar/importar con validación y confirmación; punto rojo si el último .json tiene > 15 días) y Ajustes.
 - Registro rápido (`openQuickAdd({data, tx?, prefill?})`): `prefill` = `{type, amount, description, categoryId, date, loanId}`
   (lo usan "Lo compré" en Deseos y "Registrar pago" en Préstamos). Con la categoría `pago-prestamo`/`cobro-prestamo`
   aparece un selector opcional de préstamo (`loanId`); editar un movimiento conserva su `loanId`.

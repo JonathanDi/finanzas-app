@@ -1,9 +1,9 @@
 // Vista Análisis: tendencia 6 meses, matriz categoría×mes, patrón semanal, gasto diario,
 // mayores gastos y gasto sin presupuesto.
 
-import { monthlyTrend, categoryMonthlyMatrix, weekdayPattern, dailySeries, usdFeesMonthly } from '../analytics.js';
+import { monthlyTrend, categoryMonthlyMatrix, weekdayPattern, dailySeries, usdFeesMonthly, healthMetrics, liquidity } from '../analytics.js';
 import { esc, money, moneyShort, monthLabel, pct, usd } from '../format.js';
-import { monthNav, viewHead, emptyState, meter, txItem } from './components.js';
+import { viewHead, emptyState, meter, txItem } from './components.js';
 import { summarize } from './home.js';
 import { trendChart, weekdayChart, dailyBarsChart } from './charts.js';
 
@@ -17,9 +17,12 @@ export function render(el, ctx) {
   const daily = dailySeries({ transactions: ctx.transactions, budgets: ctx.budgets, month: ctx.month });
   const fees = usdFeesMonthly({ moves: ctx.usd, transactions: ctx.transactions, endMonth: ctx.month, months: MONTHS });
   const hasTrend = trend.some((m) => m.income || m.expense);
+  const liquid = liquidity({ transactions: ctx.transactions, usd: ctx.usd, loans: ctx.loans, openingBalance: ctx.settings.openingBalance, today: ctx.today });
+  const health = healthMetrics({ transactions: ctx.transactions, categories: ctx.categories, month: ctx.month, liquid });
 
   el.innerHTML = `
-    ${viewHead('Análisis', monthNav(ctx.month, ctx.maxMonth))}
+    ${viewHead('Análisis')}
+    ${healthTiles(health, ctx)}
     <div class="dash">
       <section class="card span-7" aria-labelledby="trend-title">
         <div class="card-head"><h2 id="trend-title">Ingresos y gastos</h2><span class="small muted">${MONTHS} meses</span></div>
@@ -81,6 +84,27 @@ function trendTable(trend) {
         <td>${esc(monthLabel(m.month))}</td><td class="r">${esc(money(m.income))}</td><td class="r">${esc(money(m.expense))}</td>
         <td class="r ${m.net < 0 ? 'bad' : ''}">${esc(money(m.net))}</td><td class="r">${esc(pct(m.savingsRate))}</td></tr>`).join('')}
       </tbody></table></div></details>`;
+}
+
+/** Tasa de ahorro, meses de supervivencia y la categoría que más subió. */
+function healthTiles(h, ctx) {
+  const goal = Number(ctx.settings.savingsGoalPct) || 0;
+  const rate = h.savingsRate;
+  const rateCls = rate == null ? '' : rate * 100 >= goal ? 'good' : 'bad';
+  const runway = h.runwayMonths;
+  const runCls = runway == null ? '' : runway >= 6 ? 'good' : runway >= 3 ? 'warn' : 'bad';
+  const t = h.topChange;
+  return `<section class="kpis health-kpis" aria-label="Indicadores de salud financiera">
+    <div class="kpi"><div class="label">Tasa de ahorro</div>
+      <div class="value ${rateCls}">${rate == null ? '—' : esc(pct(rate, 1))}</div>
+      <div class="sub">${rate == null ? 'Sin ingresos este mes' : `Meta ${goal} % · (ingresos − gastos) / ingresos`}</div></div>
+    <div class="kpi"><div class="label">Meses de supervivencia</div>
+      <div class="value ${runCls}">${runway == null ? '—' : `${esc(runway.toLocaleString('es-CO', { maximumFractionDigits: 1 }))} <small>meses</small>`}</div>
+      <div class="sub">${runway == null ? 'Aún sin gastos para estimarlo' : `${esc(money(Math.max(0, h.avgMonthlyExpense)))}/mes de gasto promedio`}${Number(ctx.settings.openingBalance) > 0 ? '' : ' · <a href="#/ajustes">define tu saldo inicial</a>'}</div></div>
+    <div class="kpi"><div class="label">Categoría que más subió</div>
+      <div class="value">${t ? `${esc(t.icon)} ${esc(t.name)}` : '—'}</div>
+      <div class="sub ${t ? 'bad' : ''}">${t ? `▲ ${esc(pct(t.pct))} vs. mes anterior (+${esc(moneyShort(t.delta))})` : 'Sin alzas relevantes frente al mes anterior'}</div></div>
+  </section>`;
 }
 
 function weekdayInsight(weekdays) {

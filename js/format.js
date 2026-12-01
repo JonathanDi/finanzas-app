@@ -10,11 +10,19 @@ export const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'j
 export const MONTHS_SHORT = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 export const WEEKDAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 
+/* Modo privacidad: con él activo todo monto en pesos o dólares se muestra como ••••. Lo activa
+   app.js (se guarda en este dispositivo) y la vista se redibuja al cambiarlo. */
+let masked = false;
+const MASK = '••••';
+export function setPrivacy(on) { masked = Boolean(on); }
+export function isPrivacyOn() { return masked; }
+
 /** $ 1.234.567 */
-export function money(n) { return cop.format(Math.round(n || 0)).replace(/ /g, ' '); }
+export function money(n) { if (masked) return `$ ${MASK}`; return cop.format(Math.round(n || 0)).replace(/ /g, ' '); }
 
 /** Compacto para gráficas y tarjetas: $1,2 M · $350 mil · $17 mil */
 export function moneyShort(n) {
+  if (masked) return `$${MASK}`;
   const v = Math.round(n || 0);
   const a = Math.abs(v);
   const sign = v < 0 ? '-' : '';
@@ -26,7 +34,7 @@ export function moneyShort(n) {
 export function number(n) { return num.format(Math.round(n || 0)); }
 
 /** Centavos de USD → 'US$ 2.500,50' */
-export function usd(cents) { return usdFmt.format(Math.round(cents || 0) / 100).replace(/ /g, ' '); }
+export function usd(cents) { return masked ? `US$ ${MASK}` : usdFmt.format(Math.round(cents || 0) / 100).replace(/ /g, ' '); }
 
 /** Centavos de USD → '2.500,50' (para inputs; se vuelve a leer con parseUsdCents) */
 export function usdPlain(cents) { return cents ? num2.format(cents / 100) : ''; }
@@ -37,7 +45,7 @@ export function fxRate(r) { return Number.isFinite(r) && r > 0 ? `$ ${num2.forma
 /** 0.873 → "87 %" */
 export function pct(ratio, digits = 0) {
   if (ratio == null || !Number.isFinite(ratio)) return '—';
-  return `${(ratio * 100).toFixed(digits)} %`;
+  return `${(ratio * 100).toLocaleString(LOCALE, { minimumFractionDigits: digits, maximumFractionDigits: digits })} %`;
 }
 
 /** 'YYYY-MM' → 'noviembre 2026' */

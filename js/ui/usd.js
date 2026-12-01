@@ -7,9 +7,9 @@ import {
   TX, USD, USD_INCOME_CATEGORY, USD_FEE_CATEGORY, usdLinkedId, createUsdMove, validateUsdMove, createTransaction, validateTransaction,
   parseUsdCents, todayStr, monthKey,
 } from '../model.js';
-import { usdAccount } from '../analytics.js';
+import { usdAccount, usdPosition } from '../analytics.js';
 import { esc, money, moneyShort, usd, usdPlain, fxRate, dateLabel, monthLabel } from '../format.js';
-import { cachedTrm, getTrm, getTrmOn } from '../trm.js';
+import { cachedTrm, getTrm, getTrmOn, effectiveRate } from '../trm.js';
 import {
   viewHead, emptyState, openSheet, closeSheet, sheetHeader, toast, confirmDialog,
   moneyInputHtml, bindMoneyInput, parseMoney, catIcon,
@@ -25,6 +25,12 @@ const SHOWN = 15;
 let showAll = false;
 let trmRequested = false;
 let dataRef = { categories: [] };   // últimos datos cargados (categorías para el gasto pagado desde OnTop)
+
+/** Abre la hoja de conversión USD → COP (la usa el tipo "Cambio de divisa" de Nuevo movimiento). */
+export function openConvert(data) {
+  dataRef = data;
+  convertSheet({ balanceCents: usdAccount({ moves: data.usd, transactions: data.transactions }).balanceCents });
+}
 
 /** Abre el movimiento en dólares que originó un gasto/fee (se toca desde Movimientos). */
 export function openLinked(moveId, data) {
@@ -70,14 +76,15 @@ export function render(el, ctx) {
   if (!trmRequested) {
     trmRequested = true;
     getTrm(ctx.today).then((t) => {
-      if (t && t.value !== trm?.value && document.body.dataset.route === '/dolares') ctx.refresh();
+      if (t && t.value !== trm?.value && document.body.dataset.route === '/patrimonio') ctx.refresh();
     });
   }
 
   const rows = showAll ? acc.rows : acc.rows.slice(0, SHOWN);
   el.innerHTML = `<div class="usd-view">
     ${viewHead('Dólares')}
-    ${acc.rows.length ? `${tiles(acc, trm, ctx)}
+    ${acc.rows.length ? `${tiles(acc, effectiveRate(ctx.settings), ctx)}
+      ${positionBlock(ctx)}
       ${actions()}
       <section class="card" aria-labelledby="usd-moves-title">
         <div class="card-head"><h2 id="usd-moves-title">Movimientos en OnTop</h2></div>
@@ -93,9 +100,16 @@ export function render(el, ctx) {
   </div>`;
 
   const view = el.querySelector('.usd-view');
+  view.querySelector('[data-rate-form]')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const rate = parseUsdCents(e.currentTarget.elements.rate.value) / 100;
+    if (!(rate > 0)) { toast('Escribe una tasa mayor que 0, por ejemplo 3.950,00'); return; }
+    store.setSetting('usdRate', rate).then(() => toast('Tasa actualizada ✓'));
+  });
   view.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-act], [data-row], [data-all]');
+    const b = e.target.closest('[data-act], [data-row], [data-all], [data-rate-trm]');
     if (!b) return;
+    if (b.dataset.rateTrm !== undefined) { store.setSetting('usdRate', 0); return; }
     if (b.dataset.all !== undefined) { showAll = !showAll; ctx.refresh(); return; }
     const balanceCents = acc.balanceCents;
     if (b.dataset.act === 'receive') { openReceipt({ data: ctx }); return; }
@@ -113,7 +127,7 @@ function tiles(acc, trm, ctx) {
   const tile = (label, value, sub, cls = '') => `<div class="kpi ${cls}"><div class="label">${esc(label)}</div>
     <div class="value">${esc(value)}</div><div class="sub">${sub}</div></div>`;
   const valued = trm && acc.balanceCents > 0
-    ? `≈ <strong>${esc(money(acc.balanceCents / 100 * trm.value))}</strong> a la TRM vigente (${esc(fxRate(trm.value))})`
+    ? `≈ <strong>${esc(money(acc.balanceCents / 100 * trm.value))}</strong> a la ${trm.manual ? 'tasa que escribiste' : 'TRM vigente'} (${esc(fxRate(trm.value))})`
     : acc.balanceCents < 0 ? '<span class="bad">Saldo negativo: falta registrar alguna entrada</span>'
       : trm ? `TRM vigente: ${esc(fxRate(trm.value))}` : 'TRM no disponible sin conexión';
   const m = acc.month;
@@ -126,6 +140,39 @@ function tiles(acc, trm, ctx) {
     : acc.avgConvertRate ? `Tasa promedio ${esc(fxRate(acc.avgConvertRate))}` : 'Sin conversiones este mes')}
     ${tile('Fees de OnTop', usd(m.feeCents), m.feeCop ? `${esc(moneyShort(m.feeCop))} · cuentan como gasto del mes` : 'Sin fees este mes')}
     ${tile('Pagado desde OnTop', moneyShort(m.paidCop), m.paidCop ? 'Gastos del mes pagados en dólares' : 'Sin gastos pagados desde OnTop este mes')}
+  </section>`;
+}
+
+/**
+ * Costo promedio ponderado de los dólares en cartera y ganancia/pérdida no realizada a la tasa actual
+ * (la que escribas aquí o, si no, la TRM). Solo cuentan los dólares con costo conocido: salarios (pesos a la
+ * TRM del día) y entradas donde escribiste los pesos pagados.
+ */
+function positionBlock(ctx) {
+  const eff = effectiveRate(ctx.settings);
+  const p = usdPosition({ moves: ctx.usd, transactions: ctx.transactions, rate: eff?.value });
+  const tone = p.pnl == null ? '' : p.pnl >= 0 ? 'good' : 'bad';
+  const sign = (n) => (n >= 0 ? '+' : '−');
+  const pnlText = p.pnl == null ? '—' : `${sign(p.pnl)}${money(Math.abs(p.pnl))}`;
+  const pnlSub = p.pnl == null ? (p.avgCost == null ? 'Registra el costo de tus dólares para calcularla' : 'Escribe la tasa actual')
+    : `${sign(p.pnlPct)}${(Math.abs(p.pnlPct) * 100).toFixed(1).replace('.', ',')} % sobre el costo`;
+  return `<section class="kpis loans-kpis" aria-label="Costo promedio y ganancia no realizada">
+    <div class="kpi"><div class="label">Costo promedio</div>
+      <div class="value">${p.avgCost ? esc(fxRate(p.avgCost)) : '—'}</div>
+      <div class="sub">${p.avgCost ? `${esc(money(p.investedCop))} en ${esc(usd(p.boughtCents))} (con costo conocido)` : 'Sin entradas con pesos pagados'}</div></div>
+    <div class="kpi"><div class="label">Ganancia / pérdida no realizada</div>
+      <div class="value ${tone}">${esc(pnlText)}</div>
+      <div class="sub ${tone}">${esc(pnlSub)}</div></div>
+    <form class="kpi wide" data-rate-form>
+      <label class="label" for="usd-rate">Tasa de cambio actual (COP por USD)</label>
+      <div class="rate-row">
+        <input id="usd-rate" class="input money-input" name="rate" type="text" inputmode="decimal" autocomplete="off"
+          value="${esc(eff ? usdPlain(Math.round(eff.value * 100)) : '')}" placeholder="3.950,00" aria-describedby="usd-rate-hint">
+        <button type="submit" class="btn primary small">Guardar</button>
+        ${eff?.manual ? '<button type="button" class="btn small" data-rate-trm>Usar TRM</button>' : ''}
+      </div>
+      <small class="hint" id="usd-rate-hint">${eff ? (eff.manual ? 'Tasa escrita por ti.' : `TRM vigente${eff.date ? ` (${esc(eff.date)})` : ''}.`) : 'Sin TRM disponible: escríbela a mano.'}</small>
+    </form>
   </section>`;
 }
 
@@ -410,6 +457,8 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
         <button type="button" data-kind="${USD.OUT}" aria-pressed="${k === USD.OUT}">Salida</button>
       </div>
       <label class="field"><span>Monto (US$)</span>${usdInputHtml('cents', m.cents, 'Monto en dólares')}<small class="hint" data-avail></small></label>
+      <label class="field" data-in-only><span>Pesos que pagaste (si los compraste)</span>${moneyInputHtml({ name: 'buyCop', value: m.kind === USD.IN ? m.cop : 0, label: 'Pesos pagados por la compra de dólares' })}
+        <small class="hint">Opcional. Con esto se calcula tu costo promedio. Se descuenta de tu Balance disponible.</small></label>
       <div class="form-grid" data-out-only>
         <label class="field"><span>Pesos que llegaron o se pagaron (neto de fee)</span>${moneyInputHtml({ name: 'cop', value: m.cop, label: 'Pesos que llegaron o se pagaron' })}
           <small class="hint" data-cop-hint></small></label>
@@ -436,6 +485,8 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
   const outOnly = root.querySelector('[data-out-only]');
   const expBox = root.querySelector('[data-expense]');
   bindMoneyInput(form.elements.cop);
+  bindMoneyInput(form.elements.buyCop);
+  const inOnly = root.querySelector('[data-in-only]');
   let copAuto = !m.cop;
   const isExp = () => form.elements.isExpense.checked;
   const trm = trackTrm(form, () => paintAll());
@@ -459,7 +510,7 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
   form.elements.cop.addEventListener('input', () => { copAuto = false; paintAll(); });
   form.elements.cents.addEventListener('input', paintAll);
   form.elements.feeCents.addEventListener('input', paintAll);
-  const syncKind = () => { outOnly.hidden = k !== USD.OUT; };
+  const syncKind = () => { outOnly.hidden = k !== USD.OUT; inOnly.hidden = k !== USD.IN; };
   syncKind(); paintAll();
   form.elements.isExpense.addEventListener('change', () => { expBox.hidden = !isExp(); paintAll(); });
   root.querySelector('.seg').addEventListener('click', (e) => {
@@ -478,7 +529,7 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
     const rec = createUsdMove({
       ...m, kind: k, cents: parseUsdCents(f.get('cents')), description: f.get('description'), date: f.get('date'),
       expenseCategoryId: out && f.get('isExpense') ? f.get('expenseCategoryId') : null,
-      cop: out ? parseMoney(f.get('cop')) : 0,
+      cop: out ? parseMoney(f.get('cop')) : parseMoney(f.get('buyCop')),
       feeCents: out ? parseUsdCents(f.get('feeCents')) : 0, feeCop: out ? parseMoney(f.get('feeCop')) : 0,
     });
     const errors = validateUsdMove(rec);

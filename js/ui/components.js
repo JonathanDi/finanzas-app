@@ -200,6 +200,12 @@ export function viewHead(title, side = '') {
   return `<header class="view-head"><h1>${esc(title)}</h1>${side}</header>`;
 }
 
+/** Pestañas internas de una sección (enlaces: la pestaña activa queda en la URL, `?t=`). */
+export function subTabs(label, base, tabs, activeId) {
+  return `<nav class="subtabs" aria-label="${esc(label)}">${tabs.map((t) =>
+    `<a href="${base}?t=${t.id}" data-tab="${t.id}" ${t.id === activeId ? 'aria-current="page"' : ''}>${esc(t.label)}</a>`).join('')}</nav>`;
+}
+
 /** Ícono de flecha para filas navegables. */
 export const CHEVRON = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
 

@@ -642,3 +642,90 @@ export function usdFeesMonthly({ moves, transactions, endMonth, months = 6 } = {
   }
   return range.map((m) => out.get(m));
 }
+
+// ───────────────────────── Liquidez, dólares (costo promedio) y salud financiera ─────────────────────────
+
+/**
+ * Balance disponible real en pesos a `today`: saldo inicial + ingresos − gastos + préstamos movidos
+ * + pesos recibidos al convertir dólares − pesos pagados al comprar dólares.
+ * Lo que vive en dólares no cuenta hasta que se convierte: el salario en USD (`usdCents` > 0) y los gastos/fees
+ * pagados desde OnTop (`usdMoveId`) quedan fuera, porque nunca pasaron por la bolsa en pesos.
+ */
+export function liquidity({ transactions, usd: usdMoves, loans, openingBalance = 0, today } = {}) {
+  const upTo = (d) => !today || String(d) <= today;
+  let total = Number(openingBalance) || 0;
+  for (const tx of live(transactions)) {
+    if (!upTo(tx.date)) continue;
+    if (isIncome(tx) && !(Number(tx.usdCents) > 0)) total += tx.amount;
+    else if (isExpense(tx) && !tx.usdMoveId) total -= tx.amount;
+  }
+  for (const m of live(usdMoves)) {
+    if (!upTo(m.date)) continue;
+    const cop = Number(m.cop) || 0;
+    if (m.kind === USD.CONVERT) total += cop;
+    else if (m.kind === USD.OUT) { if (!m.expenseCategoryId) total += cop; }
+    else total -= cop;   // entrada con pesos pagados = compra de dólares
+  }
+  for (const l of live(loans)) {
+    if (!upTo(l.date)) continue;
+    total += l.direction === LOAN.GIVEN ? -(Number(l.principal) || 0) : (Number(l.principal) || 0);
+  }
+  return total;
+}
+
+/**
+ * Posición en dólares con costo promedio ponderado. Lo "comprado" = salarios recibidos (pesos a la TRM del día)
+ * + entradas con pesos pagados; una entrada sin pesos (saldo inicial) no tiene costo conocido y no entra al promedio.
+ * @param {number|null} rate pesos por dólar actuales (TRM o la que escribió el usuario)
+ */
+export function usdPosition({ moves, transactions, rate = null } = {}) {
+  const acc = usdAccount({ moves, transactions });
+  let boughtCents = 0;
+  let investedCop = 0;
+  for (const m of live(moves)) {
+    if (m.kind === USD.OUT || m.kind === USD.CONVERT) continue;
+    if ((Number(m.cop) || 0) > 0 && (Number(m.cents) || 0) > 0) { boughtCents += m.cents; investedCop += m.cop; }
+  }
+  for (const tx of live(transactions)) {
+    if (isIncome(tx) && (Number(tx.usdCents) || 0) > 0) { boughtCents += tx.usdCents; investedCop += tx.amount; }
+  }
+  const r = Number(rate) > 0 ? Number(rate) : null;
+  const avgCost = boughtCents > 0 ? investedCop / (boughtCents / 100) : null;
+  const holding = Math.max(acc.balanceCents, 0) / 100;
+  const value = r != null ? holding * r : null;
+  const cost = avgCost != null ? holding * avgCost : null;
+  const pnl = value != null && cost != null ? value - cost : null;
+  return {
+    balanceCents: acc.balanceCents, boughtCents, investedCop, avgCost, rate: r,
+    value, cost, pnl, pnlPct: pnl != null && cost > 0 ? pnl / cost : null,
+  };
+}
+
+/**
+ * Indicadores de salud financiera del mes `month`:
+ * - savingsRate: (ingresos − gastos) / ingresos del mes (null sin ingresos)
+ * - avgMonthlyExpense / runwayMonths: gasto mensual promedio (hasta 3 meses cerrados anteriores con gasto;
+ *   si no hay, el del propio mes) y cuántos meses cubre el ahorro líquido.
+ * - topChange: la categoría de gasto que más subió (%) frente al mes anterior (sube ≥ minDelta y venía de gastar > 0).
+ */
+export function healthMetrics({ transactions, categories, month, liquid, minDelta = 10000 } = {}) {
+  const trend = monthlyTrend({ transactions, endMonth: month, months: 1 })[0];
+  const prevMonths = monthRange(addMonths(month, -1), 3);
+  const spent = prevMonths.map((m) => monthlyTrend({ transactions, endMonth: m, months: 1 })[0].expense).filter((e) => e > 0);
+  const avgMonthlyExpense = spent.length ? sum(spent) / spent.length : trend.expense;
+  const runwayMonths = avgMonthlyExpense > 0 && liquid != null ? Math.max(0, liquid) / avgMonthlyExpense : null;
+
+  const cur = spendingByCategory(transactions, month);
+  const prev = spendingByCategory(transactions, addMonths(month, -1));
+  const names = new Map(live(categories).map((c) => [c.id, c]));
+  let topChange = null;
+  for (const [id, now] of Object.entries(cur)) {
+    const before = prev[id] || 0;
+    if (before <= 0 || now - before < minDelta) continue;
+    const pctUp = (now - before) / before;
+    if (!topChange || pctUp > topChange.pct) {
+      topChange = { categoryId: id, name: names.get(id)?.name || id, icon: names.get(id)?.icon || '', pct: pctUp, delta: now - before, before, now };
+    }
+  }
+  return { savingsRate: trend.savingsRate, income: trend.income, expense: trend.expense, avgMonthlyExpense, runwayMonths, topChange };
+}

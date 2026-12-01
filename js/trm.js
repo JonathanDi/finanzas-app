@@ -46,6 +46,14 @@ async function fetchTrm(today) {
   }
 }
 
+/** Tasa COP por USD para valorar el saldo: la escrita a mano en Dólares (`usdRate`) o, si no hay, la TRM guardada. */
+export function effectiveRate(settings) {
+  const manual = Number(settings?.usdRate);
+  if (manual > 0) return { value: manual, manual: true };
+  const t = cachedTrm();
+  return t ? { value: t.value, manual: false, date: t.date } : null;
+}
+
 const BY_DATE_KEY = 'finanzas.trmPorFecha';
 
 /**

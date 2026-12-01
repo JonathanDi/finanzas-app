@@ -87,6 +87,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   lastSyncAt: null,            // hora de la última sincronización exitosa
   lastPushAt: null,            // hora del último envío de cambios al repo
   theme: 'auto',               // 'auto' | 'light' | 'dark'
+  openingBalance: 0,           // saldo en pesos al empezar a usar la app (base del Balance disponible real)
+  usdRate: 0,                  // tasa COP por USD escrita a mano (0 = usar la TRM)
+  templates: [],               // plantillas rápidas y recurrentes (ver js/recurring.js); se sincronizan
 });
 
 // Ajustes propios de cada dispositivo: nunca viajan en la sincronización. Los secretos/estado del

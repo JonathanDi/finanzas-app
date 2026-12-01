@@ -3,10 +3,11 @@
 import * as store from '../store.js';
 import * as sync from '../sync.js';
 import { TX, createCategory, todayStr } from '../model.js';
-import { esc, number } from '../format.js';
+import { esc, money } from '../format.js';
 import {
-  viewHead, toast, confirmDialog, download, transactionsCsv, moneyInputHtml, bindMoneyInput, parseMoney, autoSave,
+  viewHead, toast, confirmDialog, moneyInputHtml, bindMoneyInput, parseMoney, autoSave,
 } from './components.js';
+import { exportJson, exportCsv, importFileSafely, lastExportAt } from './storage.js';
 
 const THEMES = { auto: 'Automático', light: 'Claro', dark: 'Oscuro' };
 const openCats = new Set();   // categorías desplegadas, se conservan entre renders
@@ -14,34 +15,8 @@ let unsubscribeStatus = null;
 
 /* ---------- Importación (también usada por el onboarding de Inicio) ---------- */
 
-/** Lee un JSON de respaldo o seed ({app:'finanzas', version, transactions, budgets, wishlist, categories?}). */
-export async function importFromFile(file, mode = 'merge') {
-  let data;
-  try {
-    data = JSON.parse(await file.text());
-  } catch {
-    throw new Error('El archivo no es un JSON válido.');
-  }
-  if (data && !data.app && Array.isArray(data.transactions)) data = { app: 'finanzas', version: 1, ...data };
-  // Un seed sin categorías no debe borrar las actuales al reemplazar.
-  if (data && mode === 'replace' && !Array.isArray(data.categories)) {
-    data = { ...data, categories: await store.getAll('categories') };
-  }
-  await store.importAll(data, { mode });
-  const n = Array.isArray(data.transactions) ? data.transactions.length : 0;
-  return `Importados ${number(n)} movimientos ✓`;
-}
-
-/** Abre el selector de archivos e importa en modo merge. */
-export function pickAndImport() {
-  const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'application/json,.json' });
-  input.addEventListener('change', async () => {
-    const file = input.files?.[0];
-    if (!file) return;
-    try { toast(await importFromFile(file, 'merge')); } catch (err) { toast(err.message); }
-  });
-  input.click();
-}
+// La validación, la confirmación y el registro del último respaldo viven en storage.js.
+export { pickAndImport } from './storage.js';
 
 /* ---------- Render ---------- */
 
@@ -53,6 +28,7 @@ export function render(el, ctx) {
       <div class="span-6">
         ${syncCard(s)}
         ${prefsCard(s)}
+        ${templatesCard(ctx)}
         ${backupCard()}
       </div>
       <div class="span-6">
@@ -63,6 +39,7 @@ export function render(el, ctx) {
   bindSync(el, s);
   bindPrefs(el);
   bindCategories(el, ctx);
+  bindTemplates(el, ctx);
   bindBackup(el, ctx);
 
   if (ctx.params.get('s') === 'sync') el.querySelector('#sync').scrollIntoView({ block: 'start' });
@@ -174,6 +151,8 @@ function prefsCard(s) {
   <section class="card group" aria-labelledby="prefs-title">
     <label class="set-row"><span>Ingreso mensual esperado</span>
       ${moneyInputHtml({ name: 'monthlyIncomeExpected', value: s.monthlyIncomeExpected, attrs: 'data-pref data-focus-key="pref-income"' })}</label>
+    <label class="set-row"><span>Saldo inicial en pesos <small>base del Balance disponible</small></span>
+      ${moneyInputHtml({ name: 'openingBalance', value: s.openingBalance, attrs: 'data-pref data-focus-key="pref-opening"' })}</label>
     <label class="set-row"><span>Meta de ahorro <small>% del ingreso</small></span>
       <input class="input num" type="number" inputmode="numeric" pattern="[0-9]*" min="0" max="100" step="1" name="savingsGoalPct" value="${esc(s.savingsGoalPct)}" data-pref data-focus-key="pref-goal"></label>
     <label class="set-row"><span>Avisar al llegar al <small>% de una categoría</small></span>
@@ -294,11 +273,45 @@ function bindCategories(el, ctx) {
   }));
 }
 
+/* ---------- Plantillas y recurrentes ---------- */
+
+function templatesCard(ctx) {
+  const list = Array.isArray(ctx.settings.templates) ? ctx.settings.templates : [];
+  const rows = list.map((t) => `
+    <li class="tpl-row">
+      <span class="tpl-name">${esc(ctx.catMap.get(t.categoryId)?.icon || '')} ${esc(t.name)}
+        <small class="muted">${esc(money(t.amount))}${t.recurring ? ` · cada mes, día ${t.day}` : ''}${t.quick ? ' · plantilla' : ''}</small></span>
+      <button type="button" class="icon-btn quiet danger" data-del-tpl="${esc(t.id)}" aria-label="Eliminar ${esc(t.name)}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </li>`).join('');
+  return `<h2 class="section-title" id="tpl-title">Plantillas y recurrentes</h2>
+  <section class="card group" aria-labelledby="tpl-title">
+    ${list.length ? `<ul class="tpl-list">${rows}</ul>
+      <p class="small muted">Eliminar una plantilla no borra los movimientos ya registrados.</p>`
+    : '<p class="small muted">Al crear un movimiento marca "Repetir mensualmente" o "Guardar como plantilla" y aparecerá aquí.</p>'}
+  </section>`;
+}
+
+function bindTemplates(el, ctx) {
+  el.querySelectorAll('[data-del-tpl]').forEach((b) => b.addEventListener('click', async () => {
+    const t = (ctx.settings.templates || []).find((x) => x.id === b.dataset.delTpl);
+    if (!t) return;
+    const ok = await confirmDialog({
+      title: `¿Eliminar "${t.name}"?`,
+      message: t.recurring ? 'Dejará de registrarse cada mes. Lo ya registrado se conserva.' : 'Los movimientos ya registrados se conservan.',
+      ok: 'Eliminar', danger: true,
+    });
+    if (!ok) return;
+    await store.setSetting('templates', ctx.settings.templates.filter((x) => x.id !== t.id));
+  }));
+}
+
 /* ---------- Respaldo ---------- */
 
 function backupCard() {
   return `<h2 class="section-title" id="backup-title">Respaldo y datos</h2>
   <section class="card group" aria-labelledby="backup-title">
+    <p class="small muted">Último respaldo exportado: ${lastExportAt() ? esc(new Date(lastExportAt()).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' })) : 'nunca'}</p>
     <div class="btn-row">
       <button type="button" class="btn grow" data-export-json>Exportar JSON</button>
       <button type="button" class="btn grow" data-export-csv>Exportar CSV</button>
@@ -317,26 +330,19 @@ function backupCard() {
 
 function bindBackup(el, ctx) {
   el.querySelector('[data-export-json]').addEventListener('click', async () => {
-    const data = await store.exportAll();
-    download(`finanzas-respaldo-${todayStr()}.json`, JSON.stringify(data, null, 2), 'application/json');
+    await exportJson();
+    toast('Respaldo exportado ✓');
   });
-  el.querySelector('[data-export-csv]').addEventListener('click', () => {
-    download(`finanzas-movimientos-${todayStr()}.csv`, transactionsCsv(ctx.transactions, ctx.catMap), 'text/csv');
-  });
+  el.querySelector('[data-export-csv]').addEventListener('click', () => exportCsv(ctx));
   const fileEl = el.querySelector('[data-import-file]');
   fileEl.addEventListener('change', async () => {
     const file = fileEl.files?.[0];
     if (!file) return;
     const mode = el.querySelector('select[name="importMode"]').value;
     fileEl.value = '';
-    if (mode === 'replace') {
-      const ok = await confirmDialog({
-        title: '¿Reemplazar todos los datos?',
-        message: 'Lo que no esté en el archivo se eliminará de este dispositivo (y del repositorio al sincronizar).',
-        ok: 'Reemplazar', danger: true,
-      });
-      if (!ok) return;
-    }
-    try { toast(await importFromFile(file, mode)); } catch (err) { toast(err.message, { duration: 8000 }); }
+    try {
+      const msg = await importFileSafely(file, mode);
+      if (msg) toast(msg);
+    } catch (err) { toast(err.message, { duration: 8000 }); }
   });
 }

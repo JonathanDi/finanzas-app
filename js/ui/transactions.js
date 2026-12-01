@@ -2,7 +2,7 @@
 
 import { TX } from '../model.js';
 import { esc, money, dateLabel, number } from '../format.js';
-import { monthNav, viewHead, emptyState, txItem, download, transactionsCsv } from './components.js';
+import { viewHead, emptyState, txItem, download, transactionsCsv } from './components.js';
 
 // Filtros que sobreviven a los re-render (la categoría vive en el hash: ?cat=ID).
 const filters = { type: 'all', q: '' };
@@ -28,7 +28,7 @@ const SEARCH_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11"
 export function render(el, ctx) {
   const cat = ctx.params.get('cat') || '';
   el.innerHTML = `
-    ${viewHead('Movimientos', monthNav(ctx.month, ctx.maxMonth))}
+    ${viewHead('Movimientos')}
     <div class="filters" role="search">
       <label class="search-box">${SEARCH_ICON}
         <input class="input search" type="search" placeholder="Buscar" aria-label="Buscar descripción, categoría o monto"

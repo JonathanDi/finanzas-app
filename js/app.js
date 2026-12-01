@@ -3,36 +3,43 @@
 import * as store from './store.js';
 import * as sync from './sync.js';
 import { todayStr, monthKey } from './model.js';
-import { monthLabel, addMonths } from './format.js';
+import { addMonths, setPrivacy } from './format.js';
 import { destroyCharts } from './ui/charts.js';
 import { openQuickAdd } from './ui/quickadd.js';
-import { toast } from './ui/components.js';
+import { toast, monthNav, readLocal, writeLocal } from './ui/components.js';
+import { applyRecurring } from './recurring.js';
+import { openStorageSheet, backupIsStale, lastExportAt } from './ui/storage.js';
 import * as home from './ui/home.js';
 import * as transactions from './ui/transactions.js';
-import * as budget from './ui/budget.js';
-import * as wishlist from './ui/wishlist.js';
-import * as loans from './ui/loans.js';
-import * as dollars from './ui/usd.js';
+import * as planning from './ui/planning.js';
+import * as wealth from './ui/wealth.js';
 import * as analysis from './ui/analysis.js';
 import * as settings from './ui/settings.js';
-import * as more from './ui/more.js';
 
+// 5 secciones + Ajustes (engranaje de la barra superior).
 const ROUTES = {
   '/': home,
   '/movimientos': transactions,
-  '/presupuesto': budget,
-  '/deseos': wishlist,
-  '/prestamos': loans,
-  '/dolares': dollars,
+  '/planificacion': planning,
+  '/patrimonio': wealth,
   '/analisis': analysis,
   '/ajustes': settings,
-  '/mas': more,
 };
 const TITLES = {
-  '/': 'Inicio', '/movimientos': 'Movimientos', '/presupuesto': 'Presupuesto',
-  '/deseos': 'Deseos', '/prestamos': 'Préstamos', '/dolares': 'Dólares', '/analisis': 'Análisis', '/ajustes': 'Ajustes',
-  '/mas': 'Más',
+  '/': 'Inicio', '/movimientos': 'Movimientos', '/planificacion': 'Planificación',
+  '/patrimonio': 'Patrimonio', '/analisis': 'Análisis', '/ajustes': 'Ajustes',
 };
+// Rutas anteriores → sección + pestaña. Los enlaces viejos (alertas, favoritos) siguen funcionando.
+const LEGACY = {
+  '/presupuesto': ['/planificacion', 'presupuesto'],
+  '/deseos': ['/planificacion', 'deseos'],
+  '/prestamos': ['/patrimonio', 'prestamos'],
+  '/dolares': ['/patrimonio', 'dolares'],
+  '/mas': ['/', null],
+};
+// Vistas filtradas por el mes global de la barra superior.
+const usesMonth = (path, params) => path === '/' || path === '/movimientos' || path === '/analisis'
+  || (path === '/planificacion' && (params.get('t') || 'presupuesto') === 'presupuesto');
 // Ajustes que cambian solos (sync) y no deben redibujar la vista.
 const QUIET_SETTINGS = new Set(['lastSyncAt', 'lastPushAt', 'seeded']);
 
@@ -48,8 +55,18 @@ const state = {
 
 function parseHash() {
   const raw = location.hash.replace(/^#/, '') || '/';
-  const [path, query = ''] = raw.split('?');
-  return { path: ROUTES[path] ? path : '/', params: new URLSearchParams(query) };
+  const [rawPath, query = ''] = raw.split('?');
+  const params = new URLSearchParams(query);
+  let path = rawPath;
+  let canonical = false;
+  if (LEGACY[path]) {
+    const [to, tab] = LEGACY[path];
+    path = to;
+    if (tab) params.set('t', tab);
+    canonical = true;
+  }
+  if (!ROUTES[path]) path = '/';
+  return { path, params, canonical };
 }
 
 async function loadData() {
@@ -114,23 +131,27 @@ function restoreFocus(f) {
 
 function render() {
   if (!state.data) return;
-  const { path, params } = parseHash();
+  const { path, params, canonical } = parseHash();
+  // Ruta anterior: se reescribe la URL a la nueva sin disparar otro render.
+  if (canonical) {
+    const q = params.toString();
+    history.replaceState(null, '', `#${path}${q ? `?${q}` : ''}`);
+  }
   const routeChanged = path !== state.lastPath;
   const focus = routeChanged ? null : captureFocus();
   destroyCharts();
   ROUTES[path].render(viewEl, context(params));
   restoreFocus(focus);
 
-  document.querySelectorAll('.nav a[data-route]').forEach((a) => {
-    // "Más" (celular) agrupa Préstamos, Dólares, Análisis y Ajustes: queda activo en cualquiera de ellas.
-    const routes = (a.dataset.routes || a.dataset.route).split(',');
-    if (routes.includes(path)) a.setAttribute('aria-current', 'page');
+  document.querySelectorAll('a[data-route]').forEach((a) => {
+    if (a.dataset.route === path) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
   document.body.dataset.route = path;
   const monthEl = document.getElementById('topbar-month');
-  monthEl.textContent = monthLabel(state.month);
-  monthEl.dataset.short = monthLabel(state.month, true);   // celular: deja espacio al botón de sincronizar
+  monthEl.hidden = !usesMonth(path, params);
+  if (!monthEl.hidden) monthEl.innerHTML = monthNav(state.month, context(params).maxMonth);
+  updateBackupFlag();
   document.title = `${TITLES[path]} · Finanzas`;
   if (routeChanged) {
     state.lastPath = path;
@@ -163,6 +184,57 @@ function applyTheme(theme) {
   });
 }
 
+/* ---------- Movimientos recurrentes ---------- */
+
+/** Registra las repeticiones mensuales que ya tocan (idempotente; ver js/recurring.js). */
+async function registerRecurring() {
+  try {
+    const templates = await store.getSetting('templates', []);
+    if (!Array.isArray(templates) || !templates.length) return 0;
+    return await applyRecurring({
+      templates, today: todayStr(),
+      getTx: (id) => store.get('transactions', id),
+      putTx: (tx) => store.put('transactions', tx),
+    });
+  } catch (err) {
+    console.warn('[recurring] no se pudieron registrar', err);
+    return 0;
+  }
+}
+
+/* ---------- Modo privacidad ---------- */
+
+const PRIVACY_KEY = 'finanzas.privacy';
+
+function applyPrivacy(on, { redraw = true } = {}) {
+  setPrivacy(on);
+  document.body.classList.toggle('privacy', on);
+  const btn = document.getElementById('privacy-toggle');
+  btn.setAttribute('aria-pressed', String(on));
+  btn.setAttribute('aria-label', on ? 'Mostrar montos' : 'Ocultar montos');
+  btn.title = `${on ? 'Mostrar' : 'Ocultar'} montos (Shift + P)`;
+  btn.querySelector('.eye-open').hidden = on;
+  btn.querySelector('.eye-off').hidden = !on;
+  if (redraw) render();
+}
+
+function togglePrivacy() {
+  const on = !document.body.classList.contains('privacy');
+  writeLocal(PRIVACY_KEY, on);
+  applyPrivacy(on);
+}
+
+/* ---------- Aviso de respaldo atrasado ---------- */
+
+function updateBackupFlag() {
+  const btn = document.getElementById('sync-status');
+  if (!btn || !state.data) return;
+  const stale = backupIsStale(state.data.transactions.length > 0);
+  btn.dataset.backup = stale ? 'stale' : 'ok';
+  const base = btn.dataset.baseTitle || btn.title;
+  btn.title = stale ? `${base} · Respaldo pendiente: ${lastExportAt() ? 'más de 15 días' : 'aún no exportas uno'}` : base;
+}
+
 /* ---------- Estado de sincronización ---------- */
 
 const hhmm = (iso) => new Date(iso).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -178,9 +250,7 @@ function syncLabel(s) {
 
 function bindSyncStatus() {
   const btn = document.getElementById('sync-status');
-  let current = sync.getStatus();
   sync.onStatus((s) => {
-    current = s;
     const [label, short] = syncLabel(s);
     btn.dataset.state = s.state;
     btn.dataset.pending = String(Boolean(s.pending) && s.state !== 'off');
@@ -189,21 +259,15 @@ function bindSyncStatus() {
     btn.setAttribute('aria-busy', String(s.state === 'syncing'));
     const last = s.lastSyncAt ? `Última sincronización: ${new Date(s.lastSyncAt).toLocaleString('es-CO')}` : 'Sin sincronizar';
     const pend = s.pending && s.state !== 'off' ? ' · Hay cambios sin sincronizar' : '';
-    btn.title = s.state === 'off' ? 'Sincronización no configurada: toca para configurarla'
+    btn.dataset.baseTitle = s.state === 'off' ? 'Solo en este dispositivo · Estado de almacenamiento'
       : s.state === 'error' ? `${s.error} · ${last}` : `${last}${pend}`;
+    btn.title = btn.dataset.baseTitle;
+    updateBackupFlag();
     btn.setAttribute('aria-label', `${label}${pend}`);
   });
-  btn.addEventListener('click', async () => {
-    if (!(await sync.isConfigured())) { location.hash = '#/ajustes?s=sync'; return; }
-    if (current.state === 'error' && current.error) toast(current.error, { duration: 8000 });
-    try {
-      sync.startAutoSync();
-      const r = await sync.syncNow();
-      toast(`Sincronizado: ${r.pushed} enviados, ${r.pulled} recibidos`);
-    } catch (err) {
-      toast(err.message, { duration: 8000 });
-    }
-  });
+  // El botón abre el estado de almacenamiento (uso de espacio, respaldo, exportar/importar, sincronizar).
+  btn.addEventListener('click', () => openStorageSheet({ ...state.data }));
+  window.addEventListener('finanzas:backup', updateBackupFlag);
 }
 
 /* ---------- Eventos globales ---------- */
@@ -228,12 +292,14 @@ function bindGlobalEvents() {
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'n' && e.key !== 'N') return;
+    const k = e.key.toLowerCase();
+    if (k !== 'n' && k !== 'p') return;
     if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector('dialog[open]')) return;
     if (e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
-    e.preventDefault();
-    quickAdd();
+    if (k === 'n' && !e.shiftKey) { e.preventDefault(); quickAdd(); }
+    else if (k === 'p' && e.shiftKey) { e.preventDefault(); togglePrivacy(); }
   });
+  document.getElementById('privacy-toggle').addEventListener('click', togglePrivacy);
 
   // Con un campo de texto de la vista enfocado (p. ej. un presupuesto que se guarda mientras se
   // escribe) no se redibuja: en el celular reemplazar el campo cierra el teclado. Los datos se
@@ -265,6 +331,9 @@ function bindGlobalEvents() {
   });
   window.addEventListener('hashchange', () => { renderDeferred = false; });
 
+  // Al volver a la app (p. ej. al día siguiente) se registran las repeticiones que ya tocan.
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') registerRecurring(); });
+
   desktopMq.addEventListener('change', render);
   darkMq.addEventListener('change', render);
 }
@@ -284,7 +353,9 @@ async function start() {
     console.error('[app] no se pudieron preparar los datos', err);
     toast('No se pudo abrir la base de datos local. ¿Navegación privada?');
   }
+  await registerRecurring();
   await loadData();
+  applyPrivacy(Boolean(readLocal(PRIVACY_KEY, false)), { redraw: false });
   bindGlobalEvents();
   bindSyncStatus();
 

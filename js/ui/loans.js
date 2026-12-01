@@ -4,14 +4,14 @@
 import * as store from '../store.js';
 import { LOAN, LOAN_CATEGORY, TX, createLoan, validateLoan, todayStr } from '../model.js';
 import { loanStatus, loansSummary } from '../analytics.js';
-import { esc, money, moneyShort, pct, dateLabel } from '../format.js';
+import { esc, money, moneyShort, pct, dateLabel, monthLabel, addMonths } from '../format.js';
 import {
   viewHead, emptyState, meter, openSheet, closeSheet, sheetHeader, toast, confirmDialog,
   moneyInputHtml, bindMoneyInput, parseMoney, txItem,
 } from './components.js';
 
 const DIRECTION = {
-  [LOAN.RECEIVED]: { badge: 'Me prestó', owes: 'Debes', pay: 'Registrar pago', who: '¿Quién te prestó?', amount: 'Monto recibido' },
+  [LOAN.RECEIVED]: { badge: 'Me prestó', owes: 'Debes', pay: 'Registrar abono', who: '¿Quién te prestó?', amount: 'Monto recibido' },
   [LOAN.GIVEN]: { badge: 'Le presté', owes: 'Te debe', pay: 'Registrar abono', who: '¿A quién le prestaste?', amount: 'Monto prestado' },
 };
 const PENCIL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z"/></svg>';
@@ -49,7 +49,7 @@ export function render(el, ctx) {
     ${viewHead('Préstamos', statuses.length ? '<button type="button" class="btn primary small" data-new>+ Nuevo</button>' : '')}
     ${statuses.length ? `${summaryTiles(sum)}
       ${active.length
-    ? `<div class="loan-grid">${active.map((l) => card(l, ctx)).join('')}</div>`
+    ? `${loanSection('Deudas (yo debo)', active.filter((l) => l.direction === LOAN.RECEIVED), ctx)}${loanSection('Cuentas por cobrar (me deben)', active.filter((l) => l.direction === LOAN.GIVEN), ctx)}`
     : `<div class="card">${emptyState('✅', 'No tienes préstamos activos.')}</div>`}
       ${closed.length ? `<details class="loan-closed" ${closedOpen ? 'open' : ''}>
         <summary class="section-title">Pagados (${closed.length})</summary>
@@ -80,6 +80,20 @@ export function render(el, ctx) {
   });
 }
 
+function loanSection(title, list, ctx) {
+  if (!list.length) return '';
+  const total = list.reduce((n, l) => n + l.balance, 0);
+  return `<h2 class="section-title loan-section">${esc(title)} <small class="muted">${list.length} · ${esc(moneyShort(total))}</small></h2>
+    <div class="loan-grid">${list.map((l) => card(l, ctx)).join('')}</div>`;
+}
+
+/** Mes en que terminaría de pagarse con la cuota actual (null si no hay cuota fija). */
+function endMonthText(l, ctx) {
+  if (!l.estimatedPaymentsLeft || l.balance <= 0) return '';
+  const m = addMonths(ctx.thisMonth, l.installmentPendingThisMonth > 0 ? l.estimatedPaymentsLeft - 1 : l.estimatedPaymentsLeft);
+  return ` · terminas de pagarlo en ${monthLabel(m)}`;
+}
+
 function summaryTiles(sum) {
   const tile = (label, value, sub, cls = '') => `<div class="kpi ${cls}"><div class="label">${esc(label)}</div>
     <div class="value">${esc(value)}</div><div class="sub">${sub}</div></div>`;
@@ -107,7 +121,7 @@ function card(l, ctx) {
       · ${esc(dateLabel(l.nextDueDate))} (${esc(dueText(l.daysToDue))})</p>`;
   }
   const left = !done && !settled && l.estimatedPaymentsLeft
-    ? `<p class="small muted">≈ ${l.estimatedPaymentsLeft} ${l.estimatedPaymentsLeft === 1 ? 'cuota restante' : 'cuotas restantes'} de ${esc(money(l.installmentAmount))}${l.paymentDay ? ` el día ${l.paymentDay}` : ''}</p>` : '';
+    ? `<p class="small muted">≈ ${l.estimatedPaymentsLeft} ${l.estimatedPaymentsLeft === 1 ? 'cuota restante' : 'cuotas restantes'} de ${esc(money(l.installmentAmount))}${l.paymentDay ? ` el día ${l.paymentDay}` : ''}${endMonthText(l, ctx)}</p>` : '';
 
   const history = l.payments.length
     ? `<details class="loan-history" data-history="${id}" ${openHistory.has(l.id) ? 'open' : ''}>

@@ -4,6 +4,8 @@ import * as store from '../store.js';
 import { parseQuickEntry, suggestCategory } from '../categorizer.js';
 import { TX, LOAN, LOAN_CATEGORY, createTransaction, validateTransaction, todayStr } from '../model.js';
 import { loanStatus } from '../analytics.js';
+import { createTemplate, templateToTransaction } from '../recurring.js';
+import { openConvert } from './usd.js';
 import { esc, number, money } from '../format.js';
 import { openSheet, closeSheet, sheetHeader, toast, confirmDialog, parseMoney, bindMoneyInput } from './components.js';
 
@@ -50,13 +52,21 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   // Préstamos que se pueden vincular (con saldo), según la categoría elegida.
   const loans = loanStatus({ loans: data.loans || [], transactions: data.transactions, today: todayStr() });
 
+  const templates = (Array.isArray(data.settings?.templates) ? data.settings.templates : []).filter((t) => t.quick && t.amount > 0);
+
   const root = openSheet(`
     ${sheetHeader(editing ? 'Editar movimiento' : 'Nuevo movimiento')}
-    <form class="form-grid" novalidate>
+    <form class="form-grid" novalidate data-type="${st.type}">
       <div class="seg type" role="group" aria-label="Tipo de movimiento">
         <button type="button" data-type="expense">Gasto</button>
         <button type="button" data-type="income">Ingreso</button>
+        ${editing ? '' : '<button type="button" data-type="transfer" title="Convertir dólares a pesos (no cuenta como ingreso ni gasto)">Divisa</button>'}
       </div>
+      ${!editing && templates.length ? `<div class="field">
+        <span class="field-label" id="qa-tpl-label">Plantillas (1 toque)</span>
+        <div class="chips tpl-chips" role="group" aria-labelledby="qa-tpl-label">${templates.map((t) => `
+          <button type="button" class="chip tpl ${t.type}" data-tpl="${esc(t.id)}">${esc(data.catMap.get(t.categoryId)?.icon || '')} ${esc(t.name)} · ${esc(money(t.amount))}</button>`).join('')}</div>
+      </div>` : ''}
       <div class="amount-wrap">
         <label for="qa-amount" class="cur">$</label>
         <input id="qa-amount" class="amount-input" type="text" inputmode="numeric" pattern="[0-9.]*" autocomplete="off"
@@ -83,6 +93,10 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
           <input id="qa-date" class="input date-input" type="date" aria-label="Fecha" value="${esc(init.date || todayStr())}">
         </div>
       </div>
+      ${editing ? '' : `<div class="check-row">
+        <label class="check"><input type="checkbox" id="qa-recurring"> Repetir mensualmente</label>
+        <label class="check"><input type="checkbox" id="qa-template"> Guardar como plantilla</label>
+      </div>`}
       <p class="errors" role="alert"></p>
       <div class="btn-row end sheet-actions">
         ${editing ? '<button type="button" class="btn ghost danger" data-delete>Eliminar</button>' : '<button type="button" class="btn" data-another>Guardar y otro</button>'}
@@ -103,6 +117,8 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   function paintType() {
     root.querySelectorAll('.seg.type button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.type === st.type)));
     root.querySelector('.amount-wrap').classList.toggle('income', st.type === TX.INCOME);
+    root.querySelector('.amount-wrap').classList.toggle('expense', st.type === TX.EXPENSE);
+    form.dataset.type = st.type;
   }
 
   function paintChips() {
@@ -182,27 +198,45 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     });
   }
 
+  /** "Repetir mensualmente" / "Guardar como plantilla": crea una plantilla (ver js/recurring.js). */
+  async function saveTemplateIfAsked(rec) {
+    const recurring = root.querySelector('#qa-recurring')?.checked;
+    const quick = root.querySelector('#qa-template')?.checked;
+    if (!recurring && !quick) return;
+    const cat = data.catMap.get(rec.categoryId);
+    const tpl = createTemplate({
+      name: rec.description || cat?.name, type: rec.type, amount: rec.amount, categoryId: rec.categoryId,
+      description: rec.description, quick, recurring, day: Number(rec.date.slice(8, 10)), startMonth: rec.date.slice(0, 7),
+    });
+    const current = await store.getSetting('templates', []);
+    await store.setSetting('templates', [...(Array.isArray(current) ? current : []), tpl]);
+  }
+
   async function save({ another }) {
     const rec = buildTx();
     const errors = validateTransaction(rec);
     if (errors.length) { errorsEl.textContent = errors.join(' '); return; }
     errorsEl.textContent = '';
     const saved = await store.put('transactions', rec);
+    await saveTemplateIfAsked(rec);
     const undo = editing
       ? () => store.put('transactions', tx)
       : () => store.remove('transactions', saved.id);
-    toast('Guardado ✓', { actionLabel: 'Deshacer', onAction: undo });
+    toast(root.querySelector('#qa-recurring')?.checked ? 'Guardado ✓ · se repetirá cada mes' : 'Guardado ✓', { actionLabel: 'Deshacer', onAction: undo });
     if (!another) { closeSheet(); return; }
     amountEl.value = '';
     descEl.value = '';
+    for (const id of ['#qa-recurring', '#qa-template']) { const c = root.querySelector(id); if (c) c.checked = false; }
     Object.assign(st, { categoryId: null, manualCat: false, suggestedId: null, amountAuto: false, parsedDesc: '', loanId: null, loanTouched: false });
     paintChips();
     amountEl.focus();
   }
 
+  // Transferencia / cambio de divisa: no es gasto ni ingreso, así que se hace en la hoja de conversión.
   root.querySelector('.seg.type').addEventListener('click', (e) => {
     const b = e.target.closest('[data-type]');
     if (!b) return;
+    if (b.dataset.type === 'transfer') { closeSheet(); openConvert(data); return; }
     st.manualType = true;
     setType(b.dataset.type);
   });
@@ -220,6 +254,19 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   amountEl.addEventListener('input', () => { st.amountAuto = false; });
   descEl.addEventListener('input', onDescription);
   form.addEventListener('submit', (e) => { e.preventDefault(); save({ another: false }); });
+  // Ctrl/Cmd + Enter: guardar y crear otro (Enter guarda; Esc cierra la hoja).
+  form.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !editing) { e.preventDefault(); save({ another: true }); }
+  });
+  // Plantilla: un toque registra el movimiento de hoy.
+  root.querySelector('.tpl-chips')?.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-tpl]');
+    if (!b) return;
+    const t = templates.find((x) => x.id === b.dataset.tpl);
+    const saved = await store.put('transactions', templateToTransaction(t, { id: undefined, date: todayStr() }));
+    closeSheet();
+    toast(`${t.name} registrado ✓`, { actionLabel: 'Deshacer', onAction: () => store.remove('transactions', saved.id) });
+  });
   root.querySelector('[data-another]')?.addEventListener('click', () => save({ another: true }));
   root.querySelector('[data-delete]')?.addEventListener('click', async () => {
     const ok = await confirmDialog({ title: '¿Eliminar este movimiento?', ok: 'Eliminar', danger: true });

@@ -1,11 +1,15 @@
 // Vista Inicio: indicadores del mes (balance, presupuesto, por pagar, ahorro, deudas), alertas,
 // categorías y movimientos recientes.
 
-import { monthSummary, dailySeries, previousMonth, loanStatus, loansSummary } from '../analytics.js';
+import { monthSummary, dailySeries, previousMonth, loanStatus, loansSummary, liquidity, usdPosition } from '../analytics.js';
+import * as store from '../store.js';
+import * as sync from '../sync.js';
+import { getTrm, effectiveRate } from '../trm.js';
+import { loadDemo, clearDemo, hasDemo } from '../demo.js';
 import { computeAlerts } from '../alerts.js';
 import { LOAN, LOAN_CATEGORY, TX } from '../model.js';
-import { esc, money, moneyShort, pct, dateLabel } from '../format.js';
-import { monthNav, viewHead, emptyState, meter, statusTag, catIcon, txItem, readLocal, writeLocal, CHEVRON } from './components.js';
+import { esc, money, moneyShort, pct, dateLabel, usd } from '../format.js';
+import { viewHead, emptyState, meter, statusTag, catIcon, txItem, readLocal, writeLocal, confirmDialog, toast, CHEVRON } from './components.js';
 import { cumulativeChart, donutChart } from './charts.js';
 import { pickAndImport } from './settings.js';
 
@@ -25,10 +29,20 @@ export function summarize(ctx, month = ctx.month) {
   });
 }
 
+let trmRequested = false;
+
 export function render(el, ctx) {
+  // La tasa para valorar los dólares: una consulta de TRM por sesión; si cambia, se redibuja.
+  if (!trmRequested) {
+    trmRequested = true;
+    const before = effectiveRate(ctx.settings)?.value;
+    getTrm(ctx.today).then((t) => { if (t && t.value !== before && document.body.dataset.route === '/') ctx.refresh(); });
+  }
   if (!ctx.transactions.length && !ctx.budgets.length && !ctx.loans.length) {
     el.innerHTML = onboarding();
     el.querySelector('[data-import]').addEventListener('click', () => pickAndImport());
+    el.querySelector('[data-first]').addEventListener('click', () => ctx.quickAdd());
+    el.querySelector('[data-demo]').addEventListener('click', () => startDemo());
     return;
   }
 
@@ -42,7 +56,8 @@ export function render(el, ctx) {
   }).filter((a) => !dismissed.has(a.id));
 
   el.innerHTML = `<div class="home-view">
-    ${viewHead('Inicio', monthNav(ctx.month, ctx.maxMonth))}
+    ${viewHead('Inicio')}
+    ${hasDemo(ctx) ? demoBanner() : ''}
     ${kpis(s, ctx, loanStatuses)}
     <div class="dash">
       <div class="stack span-7">
@@ -59,8 +74,9 @@ export function render(el, ctx) {
   const view = el.querySelector('.home-view');
   view.querySelector('[data-pending]')?.addEventListener('toggle', (e) => { open.pending = e.currentTarget.open; });
   view.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-dismiss], [data-more], [data-add-income]');
+    const b = e.target.closest('[data-dismiss], [data-more], [data-add-income], [data-clear-demo]');
     if (!b) return;
+    if (b.dataset.clearDemo !== undefined) { removeDemo(); return; }
     if (b.dataset.addIncome !== undefined) { ctx.quickAdd({ prefill: { type: TX.INCOME } }); return; }
     if (b.dataset.more) {
       const key = b.dataset.more;
@@ -86,13 +102,47 @@ function onboarding() {
   return `
     ${viewHead('Bienvenido 👋')}
     <div class="card">
-      ${emptyState('📊', 'Aún no hay datos en este dispositivo. Importa tu respaldo o conecta la sincronización.', `
+      ${emptyState('📊', 'Aún no hay datos en este dispositivo. Empieza registrando un movimiento, explora con datos de prueba, o importa tu respaldo.', `
         <div class="btn-row center">
-          <button type="button" class="btn primary" data-import>Importar datos (JSON)</button>
-          <a class="btn" href="#/ajustes?s=sync">Configurar sincronización</a>
+          <button type="button" class="btn primary" data-first>Registrar mi primer movimiento</button>
+          <button type="button" class="btn" data-demo>Cargar datos de prueba</button>
         </div>
-        <p class="hint" style="margin-top:16px">O empieza de cero: toca <strong>+</strong> para registrar tu primer gasto.</p>`)}
+        <div class="btn-row center" style="margin-top:8px">
+          <button type="button" class="btn ghost small" data-import>Importar respaldo (JSON)</button>
+          <a class="btn ghost small" href="#/ajustes?s=sync">Configurar sincronización</a>
+        </div>
+        <p class="hint" style="margin-top:16px">Los datos de prueba (≈30 movimientos, 2 préstamos y 2 compras de dólares) se pueden borrar de una vez.</p>`)}
     </div>`;
+}
+
+function demoBanner() {
+  return `<div class="demo-banner" role="status"><span>Estás viendo <strong>datos de prueba</strong>.</span>
+    <button type="button" class="btn small" data-clear-demo>Borrar datos de prueba</button></div>`;
+}
+
+async function startDemo() {
+  // Con la sincronización activa los datos de prueba viajarían al repositorio: se avisa antes.
+  if (await sync.isConfigured()) {
+    const ok = await confirmDialog({
+      title: '¿Cargar datos de prueba?',
+      message: 'Tienes la sincronización conectada: estos datos de prueba también se enviarán a tu repositorio hasta que los borres.',
+      ok: 'Cargar',
+    });
+    if (!ok) return;
+  }
+  const n = await loadDemo();
+  toast(`${n} movimientos de prueba cargados`);
+}
+
+async function removeDemo() {
+  const ok = await confirmDialog({
+    title: '¿Borrar los datos de prueba?',
+    message: 'Se eliminan solo los movimientos, préstamos y compras de dólares de prueba. Tus datos reales no se tocan.',
+    ok: 'Borrar', danger: true,
+  });
+  if (!ok) return;
+  await clearDemo();
+  toast('Datos de prueba borrados');
 }
 
 /* ---------- Indicadores ---------- */
@@ -100,26 +150,55 @@ function onboarding() {
 function kpis(s, ctx, loanStatuses) {
   const loans = loansSummary(loanStatuses);
   const debts = loans.owed > 0 ? debtsTile(loans) : '';
-  return `<section class="kpis home-kpis ${debts ? 'has-debts' : ''}" aria-label="Indicadores del mes">
-    ${balanceTile(s)}
+  return `<section class="kpis top-kpis" aria-label="Indicadores principales">
+    ${liquidTile(ctx)}
+    ${flowTile(s)}
+    ${usdTile(ctx)}
     ${budgetTile(s)}
+  </section>
+  <section class="kpis home-kpis ${debts ? 'has-debts' : ''}" aria-label="Más indicadores del mes">
     ${pendingTile(s, loanStatuses)}
     ${savingsTile(s, ctx)}
     ${debts}
   </section>`;
 }
 
-/** Balance del mes = ingresos − gastos. */
-function balanceTile(s) {
+/** Balance disponible real: lo que tienes hoy en pesos (ver analytics.liquidity). */
+function liquidTile(ctx) {
+  const total = liquidity({ transactions: ctx.transactions, usd: ctx.usd, loans: ctx.loans, openingBalance: ctx.settings.openingBalance, today: ctx.today });
+  const needsBase = !(Number(ctx.settings.openingBalance) > 0);
+  return `<div class="kpi hero k-liquid">
+    <div class="label">Balance disponible real</div>
+    <div class="value hero-value ${total >= 0 ? '' : 'bad'}">${total < 0 ? '−' : ''}${esc(money(Math.abs(total)))}</div>
+    <div class="sub">${needsBase
+    ? '<a href="#/ajustes">Define tu saldo inicial</a> para que coincida con tu banco'
+    : 'Pesos disponibles hoy (saldo inicial + movimientos)'}</div>
+  </div>`;
+}
+
+/** Flujo neto del mes = ingresos − gastos del período seleccionado. */
+function flowTile(s) {
   const cls = s.net >= 0 ? 'good' : 'bad';
   const sub = s.income > 0
-    ? `Entró <strong>${esc(money(s.income))}</strong> · Salió <strong>${esc(money(s.expense))}</strong>`
-    : `Salió <strong>${esc(money(s.expense))}</strong> · <button type="button" class="link-btn" data-add-income>Registra tus ingresos</button>`;
-  return `<div class="kpi hero k-balance">
-    <div class="label">Balance del mes</div>
-    <div class="value hero-value ${cls}">${s.net < 0 ? '−' : ''}${esc(money(Math.abs(s.net)))}</div>
+    ? `Entró <strong>${esc(moneyShort(s.income))}</strong> · Salió <strong>${esc(moneyShort(s.expense))}</strong>`
+    : `Salió <strong>${esc(moneyShort(s.expense))}</strong> · <button type="button" class="link-btn" data-add-income>Registra ingresos</button>`;
+  return `<div class="kpi k-flow">
+    <div class="label">Flujo neto del mes</div>
+    <div class="value ${cls}">${s.net < 0 ? '−' : s.net > 0 ? '+' : ''}${esc(money(Math.abs(s.net)))}</div>
     <div class="sub">${sub}</div>
   </div>`;
+}
+
+/** Patrimonio en dólares: saldo en USD y su equivalente en pesos a la tasa vigente. */
+function usdTile(ctx) {
+  const eff = effectiveRate(ctx.settings);
+  const p = usdPosition({ moves: ctx.usd, transactions: ctx.transactions, rate: eff?.value });
+  const bal = Math.max(p.balanceCents, 0);
+  return `<a class="kpi k-usd" href="#/patrimonio?t=dolares">
+    <div class="label">Patrimonio en dólares</div>
+    <div class="value">${esc(usd(bal))}</div>
+    <div class="sub">${p.value != null ? `≈ <strong>${esc(money(p.value))}</strong>` : 'Sin tasa disponible'}</div>
+  </a>`;
 }
 
 /** Presupuesto: gastado de presupuestado, barra con la marca del día del mes y proyección. */
