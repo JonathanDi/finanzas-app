@@ -776,3 +776,5 @@ code { font: .85em ui-monospace, SFMono-Regular, Consolas, monospace; background
   .topbar, .nav, .fab, .toasts { display: none !important; }
   .view { padding: 0; }
 }
+
+[hidden] { display: none !important; }

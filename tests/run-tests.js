@@ -9,7 +9,7 @@ import {
 import {
   monthSummary, dailySeries, monthlyTrend, categoryMonthlyMatrix, weekdayPattern,
   averageMonthlyNet, wishlistPlan, previousMonth, spendingByCategory, loanStatus, loansSummary,
-  wishPlan, wishPlansSummary, usdAccount,
+  wishPlan, wishPlansSummary, usdAccount, usdFeesMonthly,
 } from '../js/analytics.js';
 import { usd, usdPlain } from '../js/format.js';
 import { mergeSettings } from '../js/sync.js';
@@ -714,6 +714,32 @@ test('usdAccount: salario recibido (ingreso), conversiones (no ingreso), saldo y
   // Contable: la conversión no es ingreso; el salario sí (monthSummary solo ve transacciones).
   const s = monthSummary({ transactions: txs, budgets: [], categories: [], month: '2026-11', today: '2026-11-20' });
   assertEqual(s.income, 10440000 + 9000, 'ingreso del mes = salario valorado + otros ingresos en pesos');
+});
+
+
+test('usdAccount: fee de OnTop baja el saldo y se suma por mes; salida con gasto pagado desde OnTop', () => {
+  const moves = [
+    createUsdMove({ id: 'i', kind: 'in', cents: 100000, date: '2026-11-01' }),
+    createUsdMove({ id: 'c', kind: 'convert', cents: 50000, cop: 1740000, feeCents: 500, feeCop: 17400, date: '2026-11-10' }),
+    createUsdMove({ id: 'o', kind: 'out', cents: 2000, cop: 70000, expenseCategoryId: 'servicios-apto', feeCents: 100, feeCop: 3500, date: '2026-11-12' }),
+  ];
+  const a = usdAccount({ moves, transactions: [], month: '2026-11' });
+  assertEqual(a.balanceCents, 100000 - 50000 - 500 - 2000 - 100, 'el fee se descuenta además del monto');
+  assertDeep([a.month.feeCents, a.month.feeCop, a.month.paidCop], [600, 20900, 70000]);
+  assertEqual(createUsdMove({ kind: 'in', feeCents: 5 }).feeCents, 5);
+  assert(validateUsdMove(createUsdMove({ kind: 'out', cents: 100, date: '2026-11-12', expenseCategoryId: 'otros' })).length > 0, 'gasto sin pesos inválido');
+  assert(validateUsdMove(createUsdMove({ kind: 'out', cents: 100, date: '2026-11-12', feeCents: 10 })).length > 0, 'fee sin pesos inválido');
+  assertEqual(createTransaction({ usdMoveId: 'o' }).usdMoveId, 'o');
+});
+
+test('usdFeesMonthly: fees por mes en pesos (gastos ligados) y dólares', () => {
+  const moves = [createUsdMove({ id: 'c', kind: 'convert', cents: 1000, cop: 3500, feeCents: 500, feeCop: 17000, date: '2026-11-10' }),
+    createUsdMove({ id: 'o', kind: 'out', cents: 100, feeCents: 100, feeCop: 3500, date: '2026-10-05' })];
+  const txs = [createTransaction({ id: 'c:fee', amount: 17000, categoryId: 'comisiones-ontop', date: '2026-11-10', usdMoveId: 'c' }),
+    createTransaction({ id: 'o:fee', amount: 3500, categoryId: 'comisiones-ontop', date: '2026-10-05', usdMoveId: 'o' }),
+    createTransaction({ id: 'z', amount: 999, categoryId: 'otros', date: '2026-11-10' })];
+  const f = usdFeesMonthly({ moves, transactions: txs, endMonth: '2026-11', months: 3 });
+  assertDeep(f.map((x) => [x.month, x.feeCop, x.feeCents]), [['2026-09', 0, 0], ['2026-10', 3500, 100], ['2026-11', 17000, 500]]);
 });
 
 run();

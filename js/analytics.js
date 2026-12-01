@@ -1,7 +1,7 @@
 // Cálculos puros de analítica. Sin DOM ni reloj: la fecha de hoy se inyecta como 'YYYY-MM-DD'.
 // Ver contrato en ARCHITECTURE.md.
 
-import { TX, LOAN, LOAN_CATEGORY, USD, monthKey } from './model.js';
+import { TX, LOAN, LOAN_CATEGORY, USD, USD_FEE_CATEGORY, monthKey } from './model.js';
 import { WEEKDAYS, daysInMonth, addMonths, monthRange, parseDate } from './format.js';
 
 const DEFAULT_WARN_PCT = 0.8;
@@ -576,6 +576,8 @@ export function usdAccount({ moves, transactions, month } = {}) {
     const cents = Number(m.cents) || 0;
     const row = { id: m.id, kind, date: m.date, cents, description: m.description || '', createdAt: m.createdAt || '' };
     if (kind === USD.CONVERT) { row.cop = Number(m.cop) || 0; row.rate = cents > 0 ? row.cop / (cents / 100) : null; }
+    if (kind === USD.OUT && m.expenseCategoryId) { row.cop = Number(m.cop) || 0; row.categoryId = m.expenseCategoryId; }
+    if (kind !== USD.IN) { row.feeCents = Number(m.feeCents) || 0; row.feeCop = Number(m.feeCop) || 0; }
     rows.push(row);
   }
   for (const tx of live(transactions)) {
@@ -591,7 +593,7 @@ export function usdAccount({ moves, transactions, month } = {}) {
   rows.sort((a, b) => a.date.localeCompare(b.date) || order[a.kind] - order[b.kind] || String(a.createdAt).localeCompare(String(b.createdAt)));
   let running = 0;
   for (const r of rows) {
-    running += r.kind === 'receive' || r.kind === USD.IN ? r.cents : -r.cents;
+    running += r.kind === 'receive' || r.kind === USD.IN ? r.cents : -(r.cents + (r.feeCents || 0));
     r.balanceAfter = running;
   }
   const totals = (list) => {
@@ -604,6 +606,9 @@ export function usdAccount({ moves, transactions, month } = {}) {
       convertedCents: convCents,
       convertedCop: sum(conv, (r) => r.cop),
       avgConvertRate: convCents > 0 ? sum(conv, (r) => r.cop) / (convCents / 100) : null,
+      feeCents: sum(list, (r) => r.feeCents || 0),
+      feeCop: sum(list, (r) => r.feeCop || 0),
+      paidCop: sum(list.filter((r) => r.kind === USD.OUT && r.categoryId), (r) => r.cop),   // gastos pagados desde OnTop
     };
   };
   return {
@@ -612,4 +617,23 @@ export function usdAccount({ moves, transactions, month } = {}) {
     month: totals(month ? rows.filter((r) => monthKey(r.date) === month) : []),
     rows: rows.reverse(),
   };
+}
+
+/**
+ * Fees de OnTop por mes (últimos `months` hasta `endMonth`). Los pesos salen de los gastos ligados a la
+ * categoría de fees (lo mismo que ve el Balance); los dólares, de los movimientos del store 'usd'.
+ * @returns {{month:string, feeCop:number, feeCents:number, count:number}[]}
+ */
+export function usdFeesMonthly({ moves, transactions, endMonth, months = 6 } = {}) {
+  const range = monthRange(endMonth, months);
+  const out = new Map(range.map((m) => [m, { month: m, feeCop: 0, feeCents: 0, count: 0 }]));
+  for (const tx of live(transactions)) {
+    const r = out.get(monthKey(tx.date));
+    if (r && isExpense(tx) && tx.categoryId === USD_FEE_CATEGORY) { r.feeCop += Number(tx.amount) || 0; r.count += 1; }
+  }
+  for (const m of live(moves)) {
+    const r = out.get(monthKey(m.date));
+    if (r && m.kind !== USD.IN) r.feeCents += Number(m.feeCents) || 0;
+  }
+  return range.map((m) => out.get(m));
 }

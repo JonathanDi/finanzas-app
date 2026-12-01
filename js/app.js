@@ -218,7 +218,8 @@ function bindGlobalEvents() {
     if (edit) {
       const tx = state.data.transactions.find((t) => t.id === edit.dataset.editTx);
       // Los ingresos recibidos en dólares se editan en su propia hoja (dólares + valor en pesos).
-      if (tx?.usdCents > 0) dollars.openReceipt({ data: state.data, tx });
+      if (tx?.usdMoveId) dollars.openLinked(tx.usdMoveId, state.data);
+      else if (tx?.usdCents > 0) dollars.openReceipt({ data: state.data, tx });
       else if (tx) quickAdd({ tx });
       return;
     }

@@ -233,7 +233,7 @@ export function txItem(tx, cat, { showDate = false, loanBadge = true } = {}) {
   const meta = [cat?.name || 'Sin categoría', showDate ? dateLabel(tx.date) : ''].filter(Boolean).join(' · ');
   return `<li><button type="button" class="tx-item" data-edit-tx="${esc(tx.id)}">
     ${catIcon(cat)}
-    <span class="tx-desc">${esc(tx.description || cat?.name || 'Movimiento')}${loanBadge && tx.loanId ? '<span class="status-tag loan">préstamo</span>' : ''}${tx.usdCents > 0 ? `<span class="status-tag loan">${esc(usd(tx.usdCents))}</span>` : ''}</span>
+    <span class="tx-desc">${esc(tx.description || cat?.name || 'Movimiento')}${loanBadge && tx.loanId ? '<span class="status-tag loan">préstamo</span>' : ''}${tx.usdMoveId ? '<span class="status-tag loan">OnTop</span>' : ''}${tx.usdCents > 0 ? `<span class="status-tag loan">${esc(usd(tx.usdCents))}</span>` : ''}</span>
     <span class="tx-amt ${tx.type === TX.INCOME ? 'income' : ''}">${sign}${esc(money(tx.amount))}</span>
     <span class="tx-meta">${esc(meta)}</span>
   </button></li>`;

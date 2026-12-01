@@ -20,6 +20,11 @@ export const LOAN_CATEGORY = Object.freeze({ [LOAN.RECEIVED]: 'pago-prestamo', [
 // Montos en centavos de USD.
 export const USD = Object.freeze({ IN: 'in', OUT: 'out', CONVERT: 'convert' });
 export const USD_INCOME_CATEGORY = 'salario';
+// Lo que sale de OnTop sí pega en el Balance: el fee de OnTop (en pesos) y los gastos pagados directo desde
+// OnTop se materializan como gastos normales en COP con id `${moveId}:fee` / `${moveId}:expense`,
+// `usdMoveId` = movimiento de origen. Así presupuesto, análisis y Balance los cuentan sin lógica aparte.
+export const USD_FEE_CATEGORY = 'comisiones-ontop';
+export const usdLinkedId = (moveId, role) => `${moveId}:${role}`;
 
 // Categorías por defecto. Las primeras 11 vienen de la pestaña "General" del Excel.
 // keywords: palabras (normalizadas, sin tildes) que disparan la auto-categorización.
@@ -56,6 +61,7 @@ export const DEFAULT_CATEGORIES = [
   c('salud', 'Salud', '🩺', '#f03e3e', { keywords: ['medico', 'drogueria', 'farmacia', 'medicamento', 'eps', 'odontologo', 'examen'] }),
   c('hogar', 'Hogar', '🧺', '#868e96', { keywords: ['hogar', 'aseo', 'limpieza', 'detergente', 'ferreteria'] }),
   c('otros', 'Otros', '📦', '#adb5bd', { keywords: [] }),
+  c('comisiones-ontop', 'Comisiones OnTop', '💸', '#e67700', { keywords: ['fee ontop', 'comision ontop'] }),
   // Ingresos
   c('salario', 'Salario', '💼', '#2b8a3e', { type: TX.INCOME, keywords: ['salario', 'nomina', 'sueldo', 'quincena'] }),
   c('freelance', 'Proyectos extra', '🧑‍💻', '#087f5b', { type: TX.INCOME, keywords: ['freelance', 'proyecto', 'consultoria', 'honorarios'] }),
@@ -125,6 +131,7 @@ export function createTransaction(p = {}) {
     description: (p.description || '').trim(),
     tags: Array.isArray(p.tags) ? p.tags : [],
     loanId: p.loanId || null,   // préstamo al que abona (opcional; registros viejos no lo traen)
+    usdMoveId: p.usdMoveId || null,          // gasto/fee generado por un movimiento en dólares (se edita desde Dólares)
     usdCents: Math.abs(toInt(p.usdCents)),   // > 0: ingreso recibido en dólares (centavos de USD); amount = su valor en COP
     createdAt: p.createdAt || t,
     updatedAt: p.updatedAt || t,
@@ -211,7 +218,10 @@ export function createUsdMove(p = {}) {
     id: p.id || newId(),
     kind: [USD.OUT, USD.CONVERT].includes(p.kind) ? p.kind : USD.IN,
     cents: Math.abs(toInt(p.cents)),             // centavos de USD (enteros: sin errores de punto flotante)
-    cop: Math.abs(toInt(p.cop)),                 // solo 'convert': pesos que llegaron
+    cop: Math.abs(toInt(p.cop)),                 // 'convert': pesos que llegaron; 'out': valor en pesos del gasto pagado desde OnTop
+    expenseCategoryId: p.expenseCategoryId || null,   // solo 'out': categoría del gasto pagado desde OnTop (null = no es gasto)
+    feeCents: Math.abs(toInt(p.feeCents)),       // fee de OnTop en USD (se descuenta del saldo además del monto)
+    feeCop: Math.abs(toInt(p.feeCop)),           // fee de OnTop en pesos (cuenta como gasto del mes)
     date: p.date || todayStr(),
     description: (p.description || '').trim(),
     createdAt: p.createdAt || t,
@@ -240,6 +250,8 @@ export function validateUsdMove(m) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(m.date || '')) errors.push('Fecha inválida.');
   if (![USD.IN, USD.OUT, USD.CONVERT].includes(m.kind)) errors.push('Tipo inválido.');
   if (m.kind === USD.CONVERT && !(m.cop > 0)) errors.push('Escribe los pesos que recibiste.');
+  if (m.kind === USD.OUT && m.expenseCategoryId && !(m.cop > 0)) errors.push('Escribe el valor en pesos del gasto.');
+  if (m.kind !== USD.IN && m.feeCents > 0 && !(m.feeCop > 0)) errors.push('Escribe el valor en pesos del fee.');
   return errors;
 }
 

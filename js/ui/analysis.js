@@ -1,8 +1,8 @@
 // Vista Análisis: tendencia 6 meses, matriz categoría×mes, patrón semanal, gasto diario,
 // mayores gastos y gasto sin presupuesto.
 
-import { monthlyTrend, categoryMonthlyMatrix, weekdayPattern, dailySeries } from '../analytics.js';
-import { esc, money, moneyShort, monthLabel, pct } from '../format.js';
+import { monthlyTrend, categoryMonthlyMatrix, weekdayPattern, dailySeries, usdFeesMonthly } from '../analytics.js';
+import { esc, money, moneyShort, monthLabel, pct, usd } from '../format.js';
 import { monthNav, viewHead, emptyState, meter, txItem } from './components.js';
 import { summarize } from './home.js';
 import { trendChart, weekdayChart, dailyBarsChart } from './charts.js';
@@ -15,6 +15,7 @@ export function render(el, ctx) {
   const matrix = categoryMonthlyMatrix({ transactions: ctx.transactions, categories: ctx.categories, endMonth: ctx.month, months: MONTHS });
   const weekdays = weekdayPattern({ transactions: ctx.transactions, month: ctx.month });
   const daily = dailySeries({ transactions: ctx.transactions, budgets: ctx.budgets, month: ctx.month });
+  const fees = usdFeesMonthly({ moves: ctx.usd, transactions: ctx.transactions, endMonth: ctx.month, months: MONTHS });
   const hasTrend = trend.some((m) => m.income || m.expense);
 
   el.innerHTML = `
@@ -44,6 +45,10 @@ export function render(el, ctx) {
         <div class="card-head"><h2 id="daily-title">Gasto diario</h2>
           ${s.expense ? `<span class="small muted">Promedio ${esc(moneyShort(s.dailyAvgExpense))}/día</span>` : ''}</div>
         ${s.expense ? '<div class="chart-box short"><canvas id="chart-daily" role="img" aria-label="Gasto por día del mes"></canvas></div>' : emptyState('📅', 'Aún no hay movimientos este mes')}
+      </section>
+      <section class="card span-12" aria-labelledby="fees-title">
+        <div class="card-head"><h2 id="fees-title">Fees de OnTop</h2><span class="small muted">${MONTHS} meses</span></div>
+        ${feesCard(fees, ctx.month)}
       </section>
       <section class="card span-6" aria-labelledby="top-title">
         <div class="card-head"><h2 id="top-title">Mayores gastos</h2></div>
@@ -116,4 +121,19 @@ function unbudgeted(s) {
         ${meter(c.spent / max, 'unbudgeted', `${c.name}: ${money(c.spent)}`)}</li>`).join('')}
     </ul>
     <p class="hint" style="margin-top:12px"><a href="#/presupuesto">Asignarles presupuesto →</a></p>`;
+}
+
+function feesCard(fees, month) {
+  const total = fees.reduce((n, f) => n + f.feeCop, 0);
+  if (!total) return emptyState('💸', 'Aún no registras fees de OnTop en estos meses. Se anotan al convertir o sacar dólares.');
+  const cur = fees.find((f) => f.month === month);
+  const avg = total / fees.length;
+  const max = Math.max(...fees.map((f) => f.feeCop), 1);
+  return `<p class="card-sub">Este mes: <strong>${esc(money(cur?.feeCop || 0))}</strong>${cur?.feeCents ? ` (${esc(usd(cur.feeCents))})` : ''}
+    · Promedio mensual: <strong>${esc(money(avg))}</strong> · Total ${MONTHS} meses: <strong>${esc(money(total))}</strong></p>
+    <ul class="hbar-list">${fees.map((f) => `
+      <li><span>${esc(monthLabel(f.month))}${f.feeCents ? ` <span class="muted small">· ${esc(usd(f.feeCents))}</span>` : ''}</span>
+        <strong class="num">${esc(money(f.feeCop))}</strong>
+        ${meter(f.feeCop / max, 'ok', `${monthLabel(f.month)}: ${money(f.feeCop)}`)}</li>`).join('')}
+    </ul>`;
 }

@@ -4,7 +4,7 @@
 
 import * as store from '../store.js';
 import {
-  TX, USD, USD_INCOME_CATEGORY, createUsdMove, validateUsdMove, createTransaction, validateTransaction,
+  TX, USD, USD_INCOME_CATEGORY, USD_FEE_CATEGORY, usdLinkedId, createUsdMove, validateUsdMove, createTransaction, validateTransaction,
   parseUsdCents, todayStr, monthKey,
 } from '../model.js';
 import { usdAccount } from '../analytics.js';
@@ -24,8 +24,46 @@ const KIND = {
 const SHOWN = 15;
 let showAll = false;
 let trmRequested = false;
+let dataRef = { categories: [] };   // últimos datos cargados (categorías para el gasto pagado desde OnTop)
+
+/** Abre el movimiento en dólares que originó un gasto/fee (se toca desde Movimientos). */
+export function openLinked(moveId, data) {
+  dataRef = data;
+  const acc = usdAccount({ moves: data.usd, transactions: data.transactions });
+  const item = data.usd.find((m) => m.id === moveId && !m.deleted);
+  if (!item) { toast('Ese movimiento en dólares ya no existe'); return; }
+  if (item.kind === USD.CONVERT) convertSheet({ item, balanceCents: acc.balanceCents });
+  else moveSheet({ item, balanceCents: acc.balanceCents });
+}
+
+/**
+ * Guarda el movimiento y deja sincronizados sus gastos en pesos: el fee de OnTop y, en una salida,
+ * el gasto pagado directo desde OnTop. Sin fee/gasto, borra el gasto ligado si existía.
+ */
+async function saveMove(rec) {
+  await store.put('usd', rec);
+  const wants = {
+    expense: rec.kind === USD.OUT && rec.expenseCategoryId && rec.cop > 0
+      ? { amount: rec.cop, categoryId: rec.expenseCategoryId, description: rec.description || 'Pago desde OnTop' } : null,
+    fee: rec.kind !== USD.IN && rec.feeCop > 0
+      ? { amount: rec.feeCop, categoryId: USD_FEE_CATEGORY, description: rec.description ? `Fee OnTop · ${rec.description}` : 'Fee OnTop' } : null,
+  };
+  for (const role of ['expense', 'fee']) {
+    const id = usdLinkedId(rec.id, role);
+    const cur = await store.get('transactions', id);
+    if (wants[role]) {
+      await store.put('transactions', createTransaction({ ...cur, ...wants[role], id, type: TX.EXPENSE, date: rec.date, usdMoveId: rec.id, deleted: false }));
+    } else if (cur && !cur.deleted) await store.remove('transactions', id);
+  }
+}
+
+async function removeMove(m) {
+  await store.remove('usd', m.id);
+  for (const role of ['expense', 'fee']) await store.remove('transactions', usdLinkedId(m.id, role));
+}
 
 export function render(el, ctx) {
+  dataRef = ctx;
   const acc = usdAccount({ moves: ctx.usd, transactions: ctx.transactions, month: ctx.thisMonth });
   const trm = cachedTrm();
   // Una consulta por sesión; al llegar una TRM distinta se redibuja (solo si seguimos en esta vista).
@@ -86,6 +124,8 @@ function tiles(acc, trm, ctx) {
     ${tile('Convertido', usd(m.convertedCents), m.convertedCents
     ? `${esc(moneyShort(m.convertedCop))} a ${esc(fxRate(m.avgConvertRate))}`
     : acc.avgConvertRate ? `Tasa promedio ${esc(fxRate(acc.avgConvertRate))}` : 'Sin conversiones este mes')}
+    ${tile('Fees de OnTop', usd(m.feeCents), m.feeCop ? `${esc(moneyShort(m.feeCop))} · cuentan como gasto del mes` : 'Sin fees este mes')}
+    ${tile('Pagado desde OnTop', moneyShort(m.paidCop), m.paidCop ? 'Gastos del mes pagados en dólares' : 'Sin gastos pagados desde OnTop este mes')}
   </section>`;
 }
 
@@ -100,14 +140,16 @@ function actions() {
 
 function rowHtml(r, ctx) {
   const k = KIND[r.kind];
-  const detail = r.kind === 'receive' ? `${money(r.cop)} a ${fxRate(r.rate)}`
-    : r.kind === USD.CONVERT ? `${money(r.cop)} a ${fxRate(r.rate)}` : k.title;
+  let detail = r.kind === 'receive' ? `${money(r.cop)} a ${fxRate(r.rate)}`
+    : r.kind === USD.CONVERT ? `${money(r.cop)} a ${fxRate(r.rate)}`
+      : r.kind === USD.OUT && r.categoryId ? `Gasto ${money(r.cop)} · ${ctx.catMap.get(r.categoryId)?.name || 'gasto'}` : k.title;
+  if (r.feeCents) detail += ` · fee ${usd(r.feeCents)} (${money(r.feeCop)})`;
   const meta = [dateLabel(r.date), detail, `saldo ${usd(r.balanceAfter)}`].join(' · ');
   const desc = r.description || (r.kind === 'receive' ? ctx.catMap.get(r.categoryId)?.name || k.title : k.title);
   return `<li><button type="button" class="tx-item" data-row="${esc(r.id)}">
     ${catIcon({ icon: k.icon, color: k.color })}
     <span class="tx-desc">${esc(desc)}</span>
-    <span class="tx-amt ${r.kind === 'receive' || r.kind === USD.IN ? 'income' : ''}">${k.sign}${esc(usd(r.cents))}</span>
+    <span class="tx-amt ${r.kind === 'receive' || r.kind === USD.IN ? 'income' : ''}">${k.sign}${esc(usd(r.cents + (r.feeCents || 0)))}</span>
     <span class="tx-meta">${esc(meta)}</span>
   </button></li>`;
 }
@@ -115,6 +157,31 @@ function rowHtml(r, ctx) {
 function usdInputHtml(name, cents, label) {
   return `<input class="input money-input" name="${esc(name)}" type="text" inputmode="decimal" autocomplete="off"
     aria-label="${esc(label)}" value="${esc(usdPlain(cents))}" placeholder="0,00">`;
+}
+
+/** Campos del fee de OnTop: dólares + su equivalente en pesos (se calcula con la tasa dada hasta que se edita a mano). */
+function feeFieldsHtml(m) {
+  return `<div class="form-grid cols-2" style="align-items:start">
+    <label class="field"><span>Fee de OnTop (US$)</span>${usdInputHtml('feeCents', m.feeCents, 'Fee de OnTop en dólares')}
+      <small class="hint">Opcional. Se descuenta del saldo además del monto.</small></label>
+    <label class="field"><span>Fee en pesos</span>${moneyInputHtml({ name: 'feeCop', value: m.feeCop, label: 'Fee en pesos' })}
+      <small class="hint" data-fee-hint>Cuenta como gasto del mes.</small></label>
+  </div>`;
+}
+
+/** Enlaza fee USD → fee COP. rateFn() da la tasa vigente (COP por USD) o null. Devuelve el repintado. */
+function bindFee(form, root, rateFn) {
+  bindMoneyInput(form.elements.feeCop);
+  let auto = !parseMoney(form.elements.feeCop.value);
+  const paint = () => {
+    const cents = parseUsdCents(form.elements.feeCents.value);
+    const r = rateFn();
+    if (auto) form.elements.feeCop.value = cents && r ? money(cents / 100 * r).replace(/[^\d.]/g, '') : '';
+    root.querySelector('[data-fee-hint]').textContent = r ? `A ${fxRate(r)} · cuenta como gasto del mes.` : 'Escribe el valor en pesos. Cuenta como gasto del mes.';
+  };
+  form.elements.feeCents.addEventListener('input', paint);
+  form.elements.feeCop.addEventListener('input', () => { auto = false; });
+  return paint;
 }
 
 /** Aviso si tras guardar el saldo en dólares queda negativo (falta registrar alguna entrada). */
@@ -235,16 +302,17 @@ function convertSheet({ item = null, balanceCents = 0 }) {
     <form class="form-grid" novalidate>
       <div class="form-grid cols-2" style="align-items:start">
         <label class="field"><span>Dólares convertidos (US$)</span>${usdInputHtml('cents', m.cents, 'Dólares convertidos')}
-          <small class="hint">Disponible: ${esc(usd(balanceCents + (editing ? m.cents : 0)))}</small></label>
+          <small class="hint">Disponible: ${esc(usd(balanceCents + (editing ? m.cents + (m.feeCents || 0) : 0)))}</small></label>
         <label class="field"><span>Pesos que llegaron</span>${moneyInputHtml({ name: 'cop', value: m.cop, label: 'Pesos que llegaron' })}
           <small class="hint" data-est></small></label>
       </div>
       <p class="plan-line" data-rate></p>
+      ${feeFieldsHtml(m)}
       <div class="form-grid cols-2">
         <label class="field"><span>Descripción</span><input class="input" name="description" autocomplete="off" value="${esc(m.description)}"></label>
         <label class="field"><span>Fecha</span><input class="input" type="date" name="date" value="${esc(m.date || todayStr())}"></label>
       </div>
-      <p class="hint">No se suma como ingreso: el salario ya se contó cuando llegó. Escribe los pesos que de verdad te llegaron para ver la tasa real (con la comisión de OnTop).</p>
+      <p class="hint">No se suma como ingreso: el salario ya se contó cuando llegó. Escribe los pesos que de verdad te llegaron para ver la tasa real. El fee de OnTop va aparte y cuenta como gasto del mes.</p>
       <p class="errors" role="alert"></p>
       <div class="btn-row end sheet-actions">
         ${editing ? '<button type="button" class="btn ghost danger" data-delete>Eliminar</button>' : ''}
@@ -254,7 +322,13 @@ function convertSheet({ item = null, balanceCents = 0 }) {
 
   const form = root.querySelector('form');
   bindMoneyInput(form.elements.cop);
+  const feePaint = bindFee(form, root, () => {
+    const cents = parseUsdCents(form.elements.cents.value);
+    const cop = parseMoney(form.elements.cop.value);
+    return cents && cop ? cop / (cents / 100) : trm?.value || null;   // tasa efectiva de esta conversión
+  });
   const paint = () => {
+    feePaint();
     const cents = parseUsdCents(form.elements.cents.value);
     const cop = parseMoney(form.elements.cop.value);
     root.querySelector('[data-est]').textContent = trm && cents ? `A la TRM (${fxRate(trm.value)}) serían ${money(cents / 100 * trm.value)}` : '';
@@ -271,20 +345,20 @@ function convertSheet({ item = null, balanceCents = 0 }) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(form);
-    const rec = createUsdMove({ ...m, kind: USD.CONVERT, cents: parseUsdCents(f.get('cents')), cop: parseMoney(f.get('cop')), description: f.get('description'), date: f.get('date') });
+    const rec = createUsdMove({ ...m, kind: USD.CONVERT, cents: parseUsdCents(f.get('cents')), cop: parseMoney(f.get('cop')), feeCents: parseUsdCents(f.get('feeCents')), feeCop: parseMoney(f.get('feeCop')), description: f.get('description'), date: f.get('date') });
     const errors = validateUsdMove(rec);
     if (errors.length) { root.querySelector('.errors').textContent = errors.join(' '); return; }
-    await store.put('usd', rec);
+    await saveMove(rec);
     closeSheet();
-    const after = balanceCents + (editing ? m.cents : 0) - rec.cents;
-    toast(`Conversión guardada ✓${balanceNote(after)}`, { actionLabel: 'Deshacer', onAction: () => (editing ? store.put('usd', item) : store.remove('usd', rec.id)) });
+    const after = balanceCents + (editing ? m.cents + (m.feeCents || 0) : 0) - rec.cents - rec.feeCents;
+    toast(`Conversión guardada ✓${balanceNote(after)}`, { actionLabel: 'Deshacer', onAction: () => (editing ? saveMove(item) : removeMove(rec)) });
   });
   root.querySelector('[data-delete]')?.addEventListener('click', async () => {
     const ok = await confirmDialog({ title: '¿Eliminar esta conversión?', message: 'Los dólares vuelven al saldo de OnTop.', ok: 'Eliminar', danger: true });
     if (!ok) return;
-    await store.remove('usd', m.id);
+    await removeMove(m);
     closeSheet();
-    toast('Conversión eliminada', { actionLabel: 'Deshacer', onAction: () => store.put('usd', { ...m, deleted: false }) });
+    toast('Conversión eliminada', { actionLabel: 'Deshacer', onAction: () => saveMove({ ...m, deleted: false }) });
   });
   form.elements.cents.focus();
 }
@@ -294,9 +368,10 @@ function convertSheet({ item = null, balanceCents = 0 }) {
 function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
   const m = item || createUsdMove({ kind });
   let k = m.kind;
+  const expenseCats = (dataRef.categories || []).filter((c) => c.type === TX.EXPENSE && !c.deleted && c.id !== USD_FEE_CATEGORY);
   const hint = (kind) => (kind === USD.IN
     ? 'Una entrada sube el saldo en dólares pero NO cuenta como ingreso (por ejemplo, el saldo que ya tenías). Para el salario usa “Recibí salario”.'
-    : 'Una salida baja el saldo en dólares sin pasar a pesos (comisiones, retiros, compras con la tarjeta en dólares).');
+    : 'Una salida baja el saldo en dólares. Si es un gasto que pagaste directo desde OnTop, márcalo: entra al Balance del mes en pesos. El fee de OnTop también cuenta como gasto.');
   const placeholder = (kind) => (kind === USD.IN ? 'ej. Saldo inicial' : 'ej. Comisión OnTop, retiro, compra con tarjeta');
   const root = openSheet(`
     ${sheetHeader(item ? 'Editar movimiento en dólares' : 'Movimiento en dólares')}
@@ -306,6 +381,16 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
         <button type="button" data-kind="${USD.OUT}" aria-pressed="${k === USD.OUT}">Salida</button>
       </div>
       <label class="field"><span>Monto (US$)</span>${usdInputHtml('cents', m.cents, 'Monto en dólares')}</label>
+      <div class="form-grid" data-out-only>
+        <label class="check"><input type="checkbox" name="isExpense" ${m.expenseCategoryId ? 'checked' : ''}> Es un gasto que pagué desde OnTop</label>
+        <div class="form-grid cols-2" data-expense style="align-items:start" ${m.expenseCategoryId ? '' : 'hidden'}>
+          <label class="field"><span>Categoría</span>
+            <select class="input" name="expenseCategoryId">${expenseCats.map((c) => `<option value="${esc(c.id)}" ${c.id === m.expenseCategoryId ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select></label>
+          <label class="field"><span>Valor en pesos</span>${moneyInputHtml({ name: 'cop', value: m.cop, label: 'Valor del gasto en pesos' })}
+            <small class="hint" data-cop-hint>Entra al Balance y al presupuesto del mes.</small></label>
+        </div>
+        ${feeFieldsHtml(m)}
+      </div>
       <label class="field"><span>Descripción</span>
         <input class="input" name="description" autocomplete="off" value="${esc(m.description)}" placeholder="${esc(placeholder(k))}"></label>
       <label class="field"><span>Fecha</span><input class="input" type="date" name="date" value="${esc(m.date || todayStr())}"></label>
@@ -318,10 +403,28 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
     </form>`);
 
   const form = root.querySelector('form');
+  const outOnly = root.querySelector('[data-out-only]');
+  const expBox = root.querySelector('[data-expense]');
+  const dateTrm = () => (cachedTrm()?.value || null);
+  bindMoneyInput(form.elements.cop);
+  let copAuto = !m.cop;
+  const copPaint = () => {
+    const cents = parseUsdCents(form.elements.cents.value);
+    const r = dateTrm();
+    if (copAuto && r) form.elements.cop.value = cents ? money(cents / 100 * r).replace(/[^\d.]/g, '') : '';
+    root.querySelector('[data-cop-hint]').textContent = r ? `A la TRM (${fxRate(r)}) · puedes corregirlo. Entra al Balance del mes.` : 'Escribe el valor en pesos. Entra al Balance del mes.';
+  };
+  const feePaint = bindFee(form, root, dateTrm);
+  form.elements.cop.addEventListener('input', () => { copAuto = false; });
+  form.elements.cents.addEventListener('input', () => { copPaint(); feePaint(); });
+  form.elements.isExpense.addEventListener('change', () => { expBox.hidden = !form.elements.isExpense.checked; });
+  const syncKind = () => { outOnly.hidden = k !== USD.OUT; };
+  syncKind(); copPaint(); feePaint();
   root.querySelector('.seg').addEventListener('click', (e) => {
     const b = e.target.closest('[data-kind]');
     if (!b) return;
     k = b.dataset.kind;
+    syncKind();
     root.querySelectorAll('[data-kind]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
     form.elements.description.placeholder = placeholder(k);
     root.querySelector('[data-hint]').textContent = hint(k);
@@ -329,21 +432,27 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(form);
-    const rec = createUsdMove({ ...m, kind: k, cents: parseUsdCents(f.get('cents')), description: f.get('description'), date: f.get('date') });
+    const out = k === USD.OUT;
+    const rec = createUsdMove({
+      ...m, kind: k, cents: parseUsdCents(f.get('cents')), description: f.get('description'), date: f.get('date'),
+      expenseCategoryId: out && f.get('isExpense') ? f.get('expenseCategoryId') : null,
+      cop: out && f.get('isExpense') ? parseMoney(f.get('cop')) : 0,
+      feeCents: out ? parseUsdCents(f.get('feeCents')) : 0, feeCop: out ? parseMoney(f.get('feeCop')) : 0,
+    });
     const errors = validateUsdMove(rec);
     if (errors.length) { root.querySelector('.errors').textContent = errors.join(' '); return; }
-    await store.put('usd', rec);
+    await saveMove(rec);
     closeSheet();
-    const signed = (x) => (x.kind === USD.IN ? x.cents : -x.cents);
+    const signed = (x) => (x.kind === USD.IN ? x.cents : -(x.cents + (x.feeCents || 0)));
     const after = balanceCents - (item ? signed(item) : 0) + signed(rec);
-    toast(`Guardado ✓${balanceNote(after)}`, { actionLabel: 'Deshacer', onAction: () => (item ? store.put('usd', item) : store.remove('usd', rec.id)) });
+    toast(`Guardado ✓${balanceNote(after)}`, { actionLabel: 'Deshacer', onAction: () => (item ? saveMove(item) : removeMove(rec)) });
   });
   root.querySelector('[data-delete]')?.addEventListener('click', async () => {
     const ok = await confirmDialog({ title: '¿Eliminar este movimiento en dólares?', ok: 'Eliminar', danger: true });
     if (!ok) return;
-    await store.remove('usd', m.id);
+    await removeMove(m);
     closeSheet();
-    toast('Movimiento eliminado', { actionLabel: 'Deshacer', onAction: () => store.put('usd', { ...m, deleted: false }) });
+    toast('Movimiento eliminado', { actionLabel: 'Deshacer', onAction: () => saveMove({ ...m, deleted: false }) });
   });
   form.elements.cents.focus();
 }
