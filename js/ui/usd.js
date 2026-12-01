@@ -462,8 +462,6 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
   const syncKind = () => { outOnly.hidden = k !== USD.OUT; };
   syncKind(); paintAll();
   form.elements.isExpense.addEventListener('change', () => { expBox.hidden = !isExp(); paintAll(); });
-  const syncKind = () => { outOnly.hidden = k !== USD.OUT; };
-  syncKind(); copPaint(); feePaint();
   root.querySelector('.seg').addEventListener('click', (e) => {
     const b = e.target.closest('[data-kind]');
     if (!b) return;

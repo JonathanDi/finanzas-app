@@ -1,7 +1,7 @@
 // Service worker: cache-first para el shell de la app. Los datos nunca se precachean
 // (data/seed.json es opcional y va directo a la red); la API de GitHub (otro origen) no se toca.
 
-const VERSION = 'v10';
+const VERSION = 'v11';
 const CACHE = `finanzas-shell-${VERSION}`;
 
 const SHELL = [
