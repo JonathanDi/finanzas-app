@@ -724,11 +724,15 @@ test('usdAccount: fee de OnTop baja el saldo y se suma por mes; salida con gasto
     createUsdMove({ id: 'o', kind: 'out', cents: 2000, cop: 70000, expenseCategoryId: 'servicios-apto', feeCents: 100, feeCop: 3500, date: '2026-11-12' }),
   ];
   const a = usdAccount({ moves, transactions: [], month: '2026-11' });
-  assertEqual(a.balanceCents, 100000 - 50000 - 500 - 2000 - 100, 'el fee se descuenta además del monto');
+  assertEqual(a.balanceCents, 100000 - 50000 - 2000, 'el fee viene dentro del monto: no resta otra vez');
+  const conv = a.rows.find((r) => r.id === 'c');
+  assertClose(conv.rate, 1740000 / 500, 1e-9, 'tasa efectiva = pesos / dólares enviados');
+  assertClose(conv.appliedRate, 1740000 / 495, 1e-9, 'tasa aplicada = pesos / (enviados − fee)');
   assertDeep([a.month.feeCents, a.month.feeCop, a.month.paidCop], [600, 20900, 70000]);
   assertEqual(createUsdMove({ kind: 'in', feeCents: 5 }).feeCents, 5);
   assert(validateUsdMove(createUsdMove({ kind: 'out', cents: 100, date: '2026-11-12', expenseCategoryId: 'otros' })).length > 0, 'gasto sin pesos inválido');
   assert(validateUsdMove(createUsdMove({ kind: 'out', cents: 100, date: '2026-11-12', feeCents: 10 })).length > 0, 'fee sin pesos inválido');
+  assert(validateUsdMove(createUsdMove({ kind: 'out', cents: 100, date: '2026-11-12', feeCents: 100, feeCop: 3500 })).length > 0, 'fee igual al monto inválido');
   assertEqual(createTransaction({ usdMoveId: 'o' }).usdMoveId, 'o');
 });
 

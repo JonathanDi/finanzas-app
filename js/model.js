@@ -220,7 +220,7 @@ export function createUsdMove(p = {}) {
     cents: Math.abs(toInt(p.cents)),             // centavos de USD (enteros: sin errores de punto flotante)
     cop: Math.abs(toInt(p.cop)),                 // 'convert': pesos que llegaron; 'out': valor en pesos del gasto pagado desde OnTop
     expenseCategoryId: p.expenseCategoryId || null,   // solo 'out': categoría del gasto pagado desde OnTop (null = no es gasto)
-    feeCents: Math.abs(toInt(p.feeCents)),       // fee de OnTop en USD (se descuenta del saldo además del monto)
+    feeCents: Math.abs(toInt(p.feeCents)),       // fee de OnTop en USD: OnTop lo descuenta DEL monto enviado (cents incluye el fee; el cambio se hace sobre cents − fee)
     feeCop: Math.abs(toInt(p.feeCop)),           // fee de OnTop en pesos (cuenta como gasto del mes)
     date: p.date || todayStr(),
     description: (p.description || '').trim(),
@@ -251,6 +251,7 @@ export function validateUsdMove(m) {
   if (![USD.IN, USD.OUT, USD.CONVERT].includes(m.kind)) errors.push('Tipo inválido.');
   if (m.kind === USD.CONVERT && !(m.cop > 0)) errors.push('Escribe los pesos que recibiste.');
   if (m.kind === USD.OUT && m.expenseCategoryId && !(m.cop > 0)) errors.push('Escribe el valor en pesos del gasto.');
+  if (m.kind !== USD.IN && m.feeCents >= m.cents && m.feeCents > 0) errors.push('El fee no puede ser igual o mayor que el monto.');
   if (m.kind !== USD.IN && m.feeCents > 0 && !(m.feeCop > 0)) errors.push('Escribe el valor en pesos del fee.');
   return errors;
 }

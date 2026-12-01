@@ -575,7 +575,8 @@ export function usdAccount({ moves, transactions, month } = {}) {
     const kind = m.kind === USD.OUT || m.kind === USD.CONVERT ? m.kind : USD.IN;
     const cents = Number(m.cents) || 0;
     const row = { id: m.id, kind, date: m.date, cents, description: m.description || '', createdAt: m.createdAt || '' };
-    if (kind === USD.CONVERT) { row.cop = Number(m.cop) || 0; row.rate = cents > 0 ? row.cop / (cents / 100) : null; }
+    if (kind === USD.CONVERT) { row.cop = Number(m.cop) || 0; row.rate = cents > 0 ? row.cop / (cents / 100) : null;   // tasa efectiva: pesos recibidos / dólares enviados (con fee)
+      const net = cents - (Number(m.feeCents) || 0); row.appliedRate = net > 0 ? row.cop / (net / 100) : null; }   // tasa de cambio sobre lo neto
     if (kind === USD.OUT && m.expenseCategoryId) { row.cop = Number(m.cop) || 0; row.categoryId = m.expenseCategoryId; }
     if (kind !== USD.IN) { row.feeCents = Number(m.feeCents) || 0; row.feeCop = Number(m.feeCop) || 0; }
     rows.push(row);
@@ -593,7 +594,7 @@ export function usdAccount({ moves, transactions, month } = {}) {
   rows.sort((a, b) => a.date.localeCompare(b.date) || order[a.kind] - order[b.kind] || String(a.createdAt).localeCompare(String(b.createdAt)));
   let running = 0;
   for (const r of rows) {
-    running += r.kind === 'receive' || r.kind === USD.IN ? r.cents : -(r.cents + (r.feeCents || 0));
+    running += r.kind === 'receive' || r.kind === USD.IN ? r.cents : -r.cents;   // el fee ya viene dentro del monto que sale
     r.balanceAfter = running;
   }
   const totals = (list) => {

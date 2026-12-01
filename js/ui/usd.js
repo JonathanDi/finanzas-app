@@ -149,7 +149,7 @@ function rowHtml(r, ctx) {
   return `<li><button type="button" class="tx-item" data-row="${esc(r.id)}">
     ${catIcon({ icon: k.icon, color: k.color })}
     <span class="tx-desc">${esc(desc)}</span>
-    <span class="tx-amt ${r.kind === 'receive' || r.kind === USD.IN ? 'income' : ''}">${k.sign}${esc(usd(r.cents + (r.feeCents || 0)))}</span>
+    <span class="tx-amt ${r.kind === 'receive' || r.kind === USD.IN ? 'income' : ''}">${k.sign}${esc(usd(r.cents))}</span>
     <span class="tx-meta">${esc(meta)}</span>
   </button></li>`;
 }
@@ -163,7 +163,7 @@ function usdInputHtml(name, cents, label) {
 function feeFieldsHtml(m) {
   return `<div class="form-grid cols-2" style="align-items:start">
     <label class="field"><span>Fee de OnTop (US$)</span>${usdInputHtml('feeCents', m.feeCents, 'Fee de OnTop en dólares')}
-      <small class="hint">Opcional. Se descuenta del saldo además del monto.</small></label>
+      <small class="hint">Opcional. OnTop lo descuenta del monto que envías.</small></label>
     <label class="field"><span>Fee en pesos</span>${moneyInputHtml({ name: 'feeCop', value: m.feeCop, label: 'Fee en pesos' })}
       <small class="hint" data-fee-hint>Cuenta como gasto del mes.</small></label>
   </div>`;
@@ -301,8 +301,8 @@ function convertSheet({ item = null, balanceCents = 0 }) {
     ${sheetHeader(editing ? 'Editar conversión' : 'Convertir dólares a pesos')}
     <form class="form-grid" novalidate>
       <div class="form-grid cols-2" style="align-items:start">
-        <label class="field"><span>Dólares convertidos (US$)</span>${usdInputHtml('cents', m.cents, 'Dólares convertidos')}
-          <small class="hint">Disponible: ${esc(usd(balanceCents + (editing ? m.cents + (m.feeCents || 0) : 0)))}</small></label>
+        <label class="field"><span>Dólares enviados (US$, con fee)</span>${usdInputHtml('cents', m.cents, 'Dólares convertidos')}
+          <small class="hint">Disponible: ${esc(usd(balanceCents + (editing ? m.cents : 0)))}</small></label>
         <label class="field"><span>Pesos que llegaron</span>${moneyInputHtml({ name: 'cop', value: m.cop, label: 'Pesos que llegaron' })}
           <small class="hint" data-est></small></label>
       </div>
@@ -312,7 +312,7 @@ function convertSheet({ item = null, balanceCents = 0 }) {
         <label class="field"><span>Descripción</span><input class="input" name="description" autocomplete="off" value="${esc(m.description)}"></label>
         <label class="field"><span>Fecha</span><input class="input" type="date" name="date" value="${esc(m.date || todayStr())}"></label>
       </div>
-      <p class="hint">No se suma como ingreso: el salario ya se contó cuando llegó. Escribe los pesos que de verdad te llegaron para ver la tasa real. El fee de OnTop va aparte y cuenta como gasto del mes.</p>
+      <p class="hint">No se suma como ingreso: el salario ya se contó cuando llegó. El monto es lo que enviaste; OnTop descuenta el fee de ahí y cambia el resto, así que los pesos que llegaron ya vienen con el fee descontado. El fee cuenta como gasto del mes.</p>
       <p class="errors" role="alert"></p>
       <div class="btn-row end sheet-actions">
         ${editing ? '<button type="button" class="btn ghost danger" data-delete>Eliminar</button>' : ''}
@@ -324,22 +324,27 @@ function convertSheet({ item = null, balanceCents = 0 }) {
   bindMoneyInput(form.elements.cop);
   const feePaint = bindFee(form, root, () => {
     const cents = parseUsdCents(form.elements.cents.value);
+    const fee = parseUsdCents(form.elements.feeCents.value);
     const cop = parseMoney(form.elements.cop.value);
-    return cents && cop ? cop / (cents / 100) : trm?.value || null;   // tasa efectiva de esta conversión
+    return cents > fee && cop ? cop / ((cents - fee) / 100) : trm?.value || null;   // tasa de cambio aplicada sobre lo neto
   });
   const paint = () => {
     feePaint();
     const cents = parseUsdCents(form.elements.cents.value);
     const cop = parseMoney(form.elements.cop.value);
-    root.querySelector('[data-est]').textContent = trm && cents ? `A la TRM (${fxRate(trm.value)}) serían ${money(cents / 100 * trm.value)}` : '';
-    const r = cents && cop ? cop / (cents / 100) : null;
-    const gap = r && trm ? (r - trm.value) / trm.value : null;
-    root.querySelector('[data-rate]').innerHTML = r
-      ? `Tasa efectiva: <strong>${esc(fxRate(r))}</strong>${gap != null ? ` <span class="small muted">(${gap >= 0 ? '+' : ''}${(gap * 100).toFixed(1).replace('.', ',')} % vs. TRM)</span>` : ''}`
+    const fee = parseUsdCents(form.elements.feeCents.value);
+    const net = Math.max(cents - fee, 0);
+    root.querySelector('[data-est]').textContent = trm && net ? `Neto de fee US$ ${usdPlain(net)}: a la TRM (${fxRate(trm.value)}) serían ${money(net / 100 * trm.value)}` : '';
+    const eff = cents && cop ? cop / (cents / 100) : null;            // pesos recibidos / dólares enviados (con fee)
+    const applied = net && cop ? cop / (net / 100) : null;            // tasa de cambio sobre lo neto
+    const gap = (r) => (r && trm ? ` <span class="small muted">(${r >= trm.value ? '+' : ''}${((r - trm.value) / trm.value * 100).toFixed(1).replace('.', ',')} % vs. TRM)</span>` : '');
+    root.querySelector('[data-rate]').innerHTML = eff
+      ? `Tasa efectiva (con fee): <strong>${esc(fxRate(eff))}</strong>${gap(eff)}${fee && applied ? `<br>Tasa de cambio aplicada: <strong>${esc(fxRate(applied))}</strong>${gap(applied)}` : ''}`
       : '';
   };
   form.elements.cents.addEventListener('input', paint);
   form.elements.cop.addEventListener('input', paint);
+  form.elements.feeCents.addEventListener('input', paint);
   paint();
 
   form.addEventListener('submit', async (e) => {
@@ -350,7 +355,7 @@ function convertSheet({ item = null, balanceCents = 0 }) {
     if (errors.length) { root.querySelector('.errors').textContent = errors.join(' '); return; }
     await saveMove(rec);
     closeSheet();
-    const after = balanceCents + (editing ? m.cents + (m.feeCents || 0) : 0) - rec.cents - rec.feeCents;
+    const after = balanceCents + (editing ? m.cents : 0) - rec.cents;
     toast(`Conversión guardada ✓${balanceNote(after)}`, { actionLabel: 'Deshacer', onAction: () => (editing ? saveMove(item) : removeMove(rec)) });
   });
   root.querySelector('[data-delete]')?.addEventListener('click', async () => {
@@ -371,7 +376,7 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
   const expenseCats = (dataRef.categories || []).filter((c) => c.type === TX.EXPENSE && !c.deleted && c.id !== USD_FEE_CATEGORY);
   const hint = (kind) => (kind === USD.IN
     ? 'Una entrada sube el saldo en dólares pero NO cuenta como ingreso (por ejemplo, el saldo que ya tenías). Para el salario usa “Recibí salario”.'
-    : 'Una salida baja el saldo en dólares. Si es un gasto que pagaste directo desde OnTop, márcalo: entra al Balance del mes en pesos. El fee de OnTop también cuenta como gasto.');
+    : 'Una salida baja el saldo en dólares por el monto completo; OnTop descuenta el fee de ahí. Si es un gasto que pagaste directo desde OnTop, márcalo: entra al Balance del mes en pesos. El fee de OnTop también cuenta como gasto.');
   const placeholder = (kind) => (kind === USD.IN ? 'ej. Saldo inicial' : 'ej. Comisión OnTop, retiro, compra con tarjeta');
   const root = openSheet(`
     ${sheetHeader(item ? 'Editar movimiento en dólares' : 'Movimiento en dólares')}
@@ -387,7 +392,7 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
           <label class="field"><span>Categoría</span>
             <select class="input" name="expenseCategoryId">${expenseCats.map((c) => `<option value="${esc(c.id)}" ${c.id === m.expenseCategoryId ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select></label>
           <label class="field"><span>Valor en pesos</span>${moneyInputHtml({ name: 'cop', value: m.cop, label: 'Valor del gasto en pesos' })}
-            <small class="hint" data-cop-hint>Entra al Balance y al presupuesto del mes.</small></label>
+            <small class="hint" data-cop-hint>Se calcula sobre el monto menos el fee. Entra al Balance del mes.</small></label>
         </div>
         ${feeFieldsHtml(m)}
       </div>
@@ -411,12 +416,14 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
   const copPaint = () => {
     const cents = parseUsdCents(form.elements.cents.value);
     const r = dateTrm();
-    if (copAuto && r) form.elements.cop.value = cents ? money(cents / 100 * r).replace(/[^\d.]/g, '') : '';
+    const net = Math.max(cents - parseUsdCents(form.elements.feeCents.value), 0);   // lo que llega al comercio: monto − fee
+    if (copAuto && r) form.elements.cop.value = net ? money(net / 100 * r).replace(/[^\d.]/g, '') : '';
     root.querySelector('[data-cop-hint]').textContent = r ? `A la TRM (${fxRate(r)}) · puedes corregirlo. Entra al Balance del mes.` : 'Escribe el valor en pesos. Entra al Balance del mes.';
   };
   const feePaint = bindFee(form, root, dateTrm);
   form.elements.cop.addEventListener('input', () => { copAuto = false; });
   form.elements.cents.addEventListener('input', () => { copPaint(); feePaint(); });
+  form.elements.feeCents.addEventListener('input', copPaint);
   form.elements.isExpense.addEventListener('change', () => { expBox.hidden = !form.elements.isExpense.checked; });
   const syncKind = () => { outOnly.hidden = k !== USD.OUT; };
   syncKind(); copPaint(); feePaint();
@@ -443,7 +450,7 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
     if (errors.length) { root.querySelector('.errors').textContent = errors.join(' '); return; }
     await saveMove(rec);
     closeSheet();
-    const signed = (x) => (x.kind === USD.IN ? x.cents : -(x.cents + (x.feeCents || 0)));
+    const signed = (x) => (x.kind === USD.IN ? x.cents : -x.cents);
     const after = balanceCents - (item ? signed(item) : 0) + signed(rec);
     toast(`Guardado ✓${balanceNote(after)}`, { actionLabel: 'Deshacer', onAction: () => (item ? saveMove(item) : removeMove(rec)) });
   });
