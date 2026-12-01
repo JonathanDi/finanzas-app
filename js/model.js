@@ -218,7 +218,7 @@ export function createUsdMove(p = {}) {
     id: p.id || newId(),
     kind: [USD.OUT, USD.CONVERT].includes(p.kind) ? p.kind : USD.IN,
     cents: Math.abs(toInt(p.cents)),             // centavos de USD (enteros: sin errores de punto flotante)
-    cop: Math.abs(toInt(p.cop)),                 // 'convert': pesos que llegaron; 'out': valor en pesos del gasto pagado desde OnTop
+    cop: Math.abs(toInt(p.cop)),                 // 'convert' y 'out': pesos que llegaron (neto de fee); en 'out' con expenseCategoryId es además el gasto del Balance
     expenseCategoryId: p.expenseCategoryId || null,   // solo 'out': categoría del gasto pagado desde OnTop (null = no es gasto)
     feeCents: Math.abs(toInt(p.feeCents)),       // fee de OnTop en USD: OnTop lo descuenta DEL monto enviado (cents incluye el fee; el cambio se hace sobre cents − fee)
     feeCop: Math.abs(toInt(p.feeCop)),           // fee de OnTop en pesos (cuenta como gasto del mes)

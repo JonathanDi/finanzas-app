@@ -577,7 +577,11 @@ export function usdAccount({ moves, transactions, month } = {}) {
     const row = { id: m.id, kind, date: m.date, cents, description: m.description || '', createdAt: m.createdAt || '' };
     if (kind === USD.CONVERT) { row.cop = Number(m.cop) || 0; row.rate = cents > 0 ? row.cop / (cents / 100) : null;   // tasa efectiva: pesos recibidos / dólares enviados (con fee)
       const net = cents - (Number(m.feeCents) || 0); row.appliedRate = net > 0 ? row.cop / (net / 100) : null; }   // tasa de cambio sobre lo neto
-    if (kind === USD.OUT && m.expenseCategoryId) { row.cop = Number(m.cop) || 0; row.categoryId = m.expenseCategoryId; }
+    if (kind === USD.OUT && Number(m.cop) > 0) {
+      row.cop = Number(m.cop); const net = cents - (Number(m.feeCents) || 0);
+      row.appliedRate = net > 0 ? row.cop / (net / 100) : null;
+      if (m.expenseCategoryId) row.categoryId = m.expenseCategoryId;
+    }
     if (kind !== USD.IN) { row.feeCents = Number(m.feeCents) || 0; row.feeCop = Number(m.feeCop) || 0; }
     rows.push(row);
   }

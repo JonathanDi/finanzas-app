@@ -142,7 +142,7 @@ function rowHtml(r, ctx) {
   const k = KIND[r.kind];
   let detail = r.kind === 'receive' ? `${money(r.cop)} a ${fxRate(r.rate)}`
     : r.kind === USD.CONVERT ? `${money(r.cop)} a ${fxRate(r.rate)}`
-      : r.kind === USD.OUT && r.categoryId ? `Gasto ${money(r.cop)} · ${ctx.catMap.get(r.categoryId)?.name || 'gasto'}` : k.title;
+      : r.kind === USD.OUT && r.cop ? `${money(r.cop)} a ${fxRate(r.appliedRate)}${r.categoryId ? ` · ${ctx.catMap.get(r.categoryId)?.name || 'gasto'}` : ''}` : k.title;
   if (r.feeCents) detail += ` · fee ${usd(r.feeCents)} (${money(r.feeCop)})`;
   const meta = [dateLabel(r.date), detail, `saldo ${usd(r.balanceAfter)}`].join(' · ');
   const desc = r.description || (r.kind === 'receive' ? ctx.catMap.get(r.categoryId)?.name || k.title : k.title);
@@ -411,15 +411,15 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
       </div>
       <label class="field"><span>Monto (US$)</span>${usdInputHtml('cents', m.cents, 'Monto en dólares')}<small class="hint" data-avail></small></label>
       <div class="form-grid" data-out-only>
-        <label class="check"><input type="checkbox" name="isExpense" ${m.expenseCategoryId ? 'checked' : ''}> Es un gasto que pagué desde OnTop</label>
-        <div class="form-grid cols-2" data-expense style="align-items:start" ${m.expenseCategoryId ? '' : 'hidden'}>
-          <label class="field"><span>Categoría</span>
-            <select class="input" name="expenseCategoryId">${expenseCats.map((c) => `<option value="${esc(c.id)}" ${c.id === m.expenseCategoryId ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select></label>
-          <label class="field"><span>Pesos del gasto (neto de fee)</span>${moneyInputHtml({ name: 'cop', value: m.cop, label: 'Pesos del gasto' })}
-            <small class="hint" data-cop-hint></small></label>
-        </div>
+        <label class="field"><span>Pesos que llegaron o se pagaron (neto de fee)</span>${moneyInputHtml({ name: 'cop', value: m.cop, label: 'Pesos que llegaron o se pagaron' })}
+          <small class="hint" data-cop-hint></small></label>
         <p class="plan-line" data-rate></p>
         ${feeFieldsHtml(m)}
+        <label class="check"><input type="checkbox" name="isExpense" ${m.expenseCategoryId ? 'checked' : ''}> Es un gasto que pagué desde OnTop (cuenta en el Balance del mes)</label>
+        <div data-expense ${m.expenseCategoryId ? '' : 'hidden'}>
+          <label class="field"><span>Categoría del gasto</span>
+            <select class="input" name="expenseCategoryId">${expenseCats.map((c) => `<option value="${esc(c.id)}" ${c.id === m.expenseCategoryId ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>`).join('')}</select></label>
+        </div>
       </div>
       <label class="field"><span>Descripción</span>
         <input class="input" name="description" autocomplete="off" value="${esc(m.description)}" placeholder="${esc(placeholder(k))}"></label>
@@ -443,7 +443,7 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
     const cents = parseUsdCents(form.elements.cents.value);
     const fee = parseUsdCents(form.elements.feeCents.value);
     const cop = parseMoney(form.elements.cop.value);
-    return isExp() && cents > fee && cop ? cop / ((cents - fee) / 100) : trm.value;   // tasa aplicada si hay gasto en pesos; si no, TRM
+    return cents > fee && cop ? cop / ((cents - fee) / 100) : trm.value;   // tasa aplicada si ya pusiste los pesos; si no, TRM
   });
   const paintAll = () => {
     const cents = parseUsdCents(form.elements.cents.value);
@@ -451,9 +451,9 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
     const net = Math.max(cents - fee, 0);   // lo que llega al comercio: monto − fee
     if (copAuto && trm.value) form.elements.cop.value = net ? money(net / 100 * trm.value).replace(/[^\d.]/g, '') : '';
     feePaint();
-    const lines = rateLines({ trm: trm.value, cents, fee, cop: isExp() ? parseMoney(form.elements.cop.value) : 0 });
+    const lines = rateLines({ trm: trm.value, cents, fee, cop: parseMoney(form.elements.cop.value) });
     root.querySelector('[data-rate]').innerHTML = lines.html;
-    root.querySelector('[data-cop-hint]').textContent = lines.est || 'Escribe los pesos del gasto.';
+    root.querySelector('[data-cop-hint]').textContent = lines.est || 'Escribe los pesos que llegaron (opcional si solo es un retiro en dólares).';
     root.querySelector('[data-avail]').textContent = k === USD.OUT ? `Disponible: ${usd(balanceCents + (item && item.kind === USD.OUT ? item.cents : 0))}` : '';
   };
   form.elements.cop.addEventListener('input', () => { copAuto = false; paintAll(); });
@@ -478,7 +478,7 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
     const rec = createUsdMove({
       ...m, kind: k, cents: parseUsdCents(f.get('cents')), description: f.get('description'), date: f.get('date'),
       expenseCategoryId: out && f.get('isExpense') ? f.get('expenseCategoryId') : null,
-      cop: out && f.get('isExpense') ? parseMoney(f.get('cop')) : 0,
+      cop: out ? parseMoney(f.get('cop')) : 0,
       feeCents: out ? parseUsdCents(f.get('feeCents')) : 0, feeCop: out ? parseMoney(f.get('feeCop')) : 0,
     });
     const errors = validateUsdMove(rec);
