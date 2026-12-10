@@ -175,6 +175,7 @@ function registerPayment(l, ctx) {
       amount: suggestedPayment(l),
       description: `${received ? 'Pago' : 'Abono'} préstamo ${l.person}`,
       loanId: l.id,
+      accountId: l.accountId || undefined,   // se paga desde la cuenta donde se recibió / a donde llega el abono
     },
   });
 }

@@ -167,7 +167,7 @@ function kpis(s, ctx, loanStatuses) {
 function liquidTile(ctx) {
   const b = accountBalances({ transactions: ctx.transactions, usd: ctx.usd, loans: ctx.loans, openings: openingsFromSettings(ctx.settings), today: ctx.today });
   const total = b.total;
-  const accounts = ACCOUNTS.map((a) => `<li><span aria-hidden="true">${a.icon}</span> ${esc(a.name)} <strong class="${b[a.id] < 0 ? 'bad' : ''}">${b[a.id] < 0 ? '−' : ''}${esc(moneyShort(Math.abs(b[a.id])))}</strong></li>`).join('');
+  const accounts = ACCOUNTS.map((a) => `<li><span aria-hidden="true">${a.icon}</span> ${esc(a.name)} <strong class="${b[a.id] < 0 ? 'bad' : ''}">${b[a.id] < 0 ? '−' : ''}${esc(money(Math.abs(b[a.id])))}</strong></li>`).join('');
   return `<div class="kpi hero k-liquid">
     <div class="label">COP disponibles</div>
     <div class="value hero-value ${total >= 0 ? '' : 'bad'}">${total < 0 ? '−' : ''}${esc(money(Math.abs(total)))}</div>

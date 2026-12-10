@@ -107,7 +107,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
           <input id="qa-date" class="input date-input" type="date" aria-label="Fecha" value="${esc(init.date || todayStr())}">
         </div>
       </div>
-      ${editing ? '' : `<div class="check-row">
+      ${editing ? '' : `<div class="check-row" data-check-row>
         <label class="check"><input type="checkbox" id="qa-recurring"> Repetir mensualmente</label>
         <label class="check"><input type="checkbox" id="qa-template"> Guardar como plantilla</label>
       </div>`}
@@ -139,6 +139,8 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     form.dataset.type = st.type;
     const transfer = st.type === TX.TRANSFER;
     catField.style.display = transfer ? 'none' : '';
+    const checks = root.querySelector('[data-check-row]');
+    if (checks) checks.style.display = transfer ? 'none' : '';
     toField.style.display = transfer ? '' : 'none';
     root.querySelector('#qa-acct-label').textContent = transfer ? 'Desde' : 'Cuenta';
     if (transfer) { loanField.style.display = 'none'; descEl.placeholder = 'ej. Retiro cajero (opcional)'; }
@@ -240,11 +242,11 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   async function saveTemplateIfAsked(rec) {
     const recurring = root.querySelector('#qa-recurring')?.checked;
     const quick = root.querySelector('#qa-template')?.checked;
-    if (!recurring && !quick) return;
+    if ((!recurring && !quick) || rec.type === TX.TRANSFER) return;   // un traslado no se repite como gasto
     const cat = data.catMap.get(rec.categoryId);
     const tpl = createTemplate({
       name: rec.description || cat?.name, type: rec.type, amount: rec.amount, categoryId: rec.categoryId,
-      description: rec.description, quick, recurring, day: Number(rec.date.slice(8, 10)), startMonth: rec.date.slice(0, 7),
+      description: rec.description, accountId: rec.accountId, quick, recurring, day: Number(rec.date.slice(8, 10)), startMonth: rec.date.slice(0, 7),
     });
     const current = await store.getSetting('templates', []);
     await store.setSetting('templates', [...(Array.isArray(current) ? current : []), tpl]);
@@ -314,7 +316,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     const b = e.target.closest('[data-tpl]');
     if (!b) return;
     const t = templates.find((x) => x.id === b.dataset.tpl);
-    const saved = await store.put('transactions', templateToTransaction(t, { id: undefined, date: todayStr() }));
+    const saved = await store.put('transactions', templateToTransaction({ ...t, accountId: t.accountId || st.accountId }, { id: undefined, date: todayStr() }));
     closeSheet();
     toast(`${t.name} registrado ✓`, { actionLabel: 'Deshacer', onAction: () => store.remove('transactions', saved.id) });
   });

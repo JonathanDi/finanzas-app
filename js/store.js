@@ -28,7 +28,7 @@ const DB_VERSION = 3;
 const DEFAULT_CATEGORY_TS = '2026-01-01T00:00:00.000Z';
 
 // Ajustes que no deben viajar en un respaldo (son propios de este dispositivo o secretos).
-const LOCAL_ONLY_SETTINGS = ['syncToken', 'lastSyncAt', 'lastPushAt', 'seeded'];
+const LOCAL_ONLY_SETTINGS = ['syncToken', 'syncRepo', 'syncPath', 'lastSyncAt', 'lastPushAt', 'seeded', 'theme'];
 
 // Normalizan registros importados/sembrados a la forma exacta de model.js.
 const FACTORIES = {

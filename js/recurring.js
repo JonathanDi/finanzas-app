@@ -11,7 +11,7 @@
 // vez, la sincronización la fusiona por id y no se duplica; si la borras, el borrado se respeta.
 
 import { addMonths, daysInMonth } from './format.js';
-import { newId, createTransaction, TX } from './model.js';
+import { newId, createTransaction, TX, ACCOUNT_IDS } from './model.js';
 
 export const MAX_CATCHUP_MONTHS = 12;
 export const recurringId = (templateId, month) => `rec:${templateId}:${month}`;
@@ -23,6 +23,7 @@ export function createTemplate(p = {}) {
     type: p.type === TX.INCOME ? TX.INCOME : TX.EXPENSE,
     amount: Math.abs(Math.round(Number(p.amount) || 0)),
     categoryId: p.categoryId || null,
+    accountId: ACCOUNT_IDS.includes(p.accountId) ? p.accountId : null,   // cuenta con la que se paga (null = la última que usaste / Banco)
     description: String(p.description || '').trim(),
     quick: !!p.quick,
     recurring: !!p.recurring,
@@ -53,6 +54,7 @@ export function dueRecurring(templates, today, maxBack = MAX_CATCHUP_MONTHS) {
 export function templateToTransaction(t, { id, date }) {
   return createTransaction({
     id, type: t.type, amount: t.amount, date, categoryId: t.categoryId || undefined, description: t.description || t.name,
+    accountId: t.accountId || undefined,
   });
 }
 

@@ -1,11 +1,11 @@
 // Vista Movimientos: lista agrupada por día con filtros, totales y exportación CSV.
 
-import { TX } from '../model.js';
+import { TX, ACCOUNTS, accountOf } from '../model.js';
 import { esc, money, dateLabel, number } from '../format.js';
 import { viewHead, emptyState, txItem, download, transactionsCsv } from './components.js';
 
 // Filtros que sobreviven a los re-render (la categoría vive en el hash: ?cat=ID).
-const filters = { type: 'all', q: '' };
+const filters = { type: 'all', q: '', account: '' };
 
 const fold = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
@@ -15,6 +15,7 @@ function filtered(ctx, cat) {
   return ctx.transactions.filter((t) => {
     if (!t.date.startsWith(ctx.month)) return false;
     if (filters.type !== 'all' && t.type !== filters.type) return false;
+    if (filters.account && accountOf(t) !== filters.account && t.toAccountId !== filters.account) return false;
     if (cat && t.categoryId !== cat) return false;
     if (!q) return true;
     const name = ctx.catMap.get(t.categoryId)?.name;
@@ -22,7 +23,7 @@ function filtered(ctx, cat) {
   }).sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt).localeCompare(String(a.createdAt)));
 }
 
-const TYPES = [['all', 'Todos'], [TX.EXPENSE, 'Gastos'], [TX.INCOME, 'Ingresos']];
+const TYPES = [['all', 'Todos'], [TX.EXPENSE, 'Gastos'], [TX.INCOME, 'Ingresos'], [TX.TRANSFER, 'Traslados']];
 const SEARCH_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>';
 
 export function render(el, ctx) {
@@ -37,6 +38,10 @@ export function render(el, ctx) {
         <div class="seg seg-sm" role="group" aria-label="Tipo">
           ${TYPES.map(([v, label]) => `<button type="button" data-type-filter="${v}" aria-pressed="${filters.type === v}">${label}</button>`).join('')}
         </div>
+        <select class="input select-sm" aria-label="Cuenta" data-filter="account">
+          <option value="">Cuentas</option>
+          ${ACCOUNTS.map((a) => `<option value="${a.id}" ${a.id === filters.account ? 'selected' : ''}>${a.icon} ${esc(a.name)}</option>`).join('')}
+        </select>
         <select class="input select-sm" aria-label="Categoría" data-filter="cat">
           <option value="">Categorías</option>
           ${cat && !ctx.categories.some((c) => c.id === cat) ? `<option value="${esc(cat)}" selected>${esc(ctx.catMap.get(cat)?.name || cat)}</option>` : ''}
@@ -63,6 +68,9 @@ export function render(el, ctx) {
     el.querySelectorAll('[data-type-filter]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
     paint();
   });
+  const acctSel = el.querySelector('[data-filter="account"]');
+  acctSel.addEventListener('change', (e) => { filters.account = e.target.value; acctSel.classList.toggle('active', Boolean(filters.account)); paint(); });
+  acctSel.classList.toggle('active', Boolean(filters.account));
   catSel.addEventListener('change', (e) => {
     const v = e.target.value;
     history.replaceState(null, '', v ? `#/movimientos?cat=${encodeURIComponent(v)}` : '#/movimientos');
