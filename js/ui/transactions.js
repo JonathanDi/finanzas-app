@@ -1,7 +1,8 @@
 // Vista Movimientos: lista agrupada por día con filtros, totales y exportación CSV.
 
 import { TX, ACCOUNTS, accountOf } from '../model.js';
-import { esc, money, dateLabel, number } from '../format.js';
+import { esc, money, dateLabel, number, pct, daysInMonth } from '../format.js';
+import { previousMonth } from '../analytics.js';
 import { viewHead, emptyState, txItem, download, transactionsCsv } from './components.js';
 
 // Filtros que sobreviven a los re-render (la categoría vive en el hash: ?cat=ID).
@@ -57,7 +58,7 @@ export function render(el, ctx) {
   const paint = () => {
     current = filtered(ctx, catSel.value);
     catSel.classList.toggle('active', Boolean(catSel.value));
-    listEl.innerHTML = listHtml(current, ctx);
+    listEl.innerHTML = listHtml(current, ctx, catSel.value);
   };
 
   el.querySelector('.search').addEventListener('input', (e) => { filters.q = e.target.value; paint(); });
@@ -94,12 +95,32 @@ export function render(el, ctx) {
   paint();
 }
 
-function listHtml(txs, ctx) {
+/** Gasto del mes hasta el día N vs. el mes anterior hasta el mismo día (como spikeAlerts en alerts.js). */
+function vsPrevHtml(ctx) {
+  if (ctx.month > ctx.thisMonth) return '';
+  const day = ctx.month === ctx.thisMonth ? Number(ctx.today.slice(8, 10)) : daysInMonth(ctx.month);
+  const prevMonth = previousMonth(ctx.month);
+  const prevCut = Math.min(day, daysInMonth(prevMonth));
+  let cur = 0;
+  let prev = 0;
+  for (const t of ctx.transactions) {
+    if (!t || t.deleted || t.type !== TX.EXPENSE) continue;
+    const d = Number(t.date.slice(8, 10));
+    if (t.date.startsWith(ctx.month) && d <= day) cur += t.amount;
+    else if (t.date.startsWith(prevMonth) && d <= prevCut) prev += t.amount;
+  }
+  if (cur <= 0 || prev <= 0) return '';
+  const r = cur / prev - 1;
+  return `<span class="hint" style="display:block">vs. mes anterior al día ${day}: ${r > 0 ? '+' : r < 0 ? '−' : ''}${esc(pct(Math.abs(r)))}</span>`;
+}
+
+function listHtml(txs, ctx, cat = '') {
   const expense = txs.filter((t) => t.type === TX.EXPENSE).reduce((n, t) => n + t.amount, 0);
   const income = txs.filter((t) => t.type === TX.INCOME).reduce((n, t) => n + t.amount, 0);
+  const noFilters = filters.type === 'all' && !filters.q.trim() && !filters.account && !cat;
   const totals = `<div class="totals-bar">
       <span><strong class="num">−${esc(money(expense))}</strong>${income ? ` · <strong class="num good">+${esc(money(income))}</strong>` : ''}
-        <span class="muted">· ${number(txs.length)} mov.</span></span>
+        <span class="muted">· ${number(txs.length)} mov.</span>${noFilters ? vsPrevHtml(ctx) : ''}</span>
       <button type="button" class="btn ghost small" data-export>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>CSV</button>
     </div>`;

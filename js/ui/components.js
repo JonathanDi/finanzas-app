@@ -99,6 +99,7 @@ function fitToKeyboard(dlg) {
     const hidden = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
     dlg.style.setProperty('--kb', `${Math.round(hidden)}px`);
     dlg.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+    dlg.style.setProperty('--sheet-sb', hidden > 0 ? '0px' : 'env(safe-area-inset-bottom)');
   };
   fit();
   vv.addEventListener('resize', fit);
@@ -108,6 +109,7 @@ function fitToKeyboard(dlg) {
     vv.removeEventListener('scroll', fit);
     dlg.style.removeProperty('--kb');
     dlg.style.removeProperty('--vvh');
+    dlg.style.removeProperty('--sheet-sb');
   };
 }
 

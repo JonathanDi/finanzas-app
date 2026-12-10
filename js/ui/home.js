@@ -37,8 +37,9 @@ export function render(el, ctx) {
     trmRequested = ctx.today;
     const before = effectiveRate(ctx.settings)?.value;
     getTrm(ctx.today).then((t) => {
-      if (!t || t.fetchedOn !== ctx.today) trmRequested = null;   // sin red (o solo la de otro día): se reintenta en el próximo render
-      if (!t) return;
+      // Sin red llega la guardada de otro día (o nada): se reintenta en el próximo render, pero NO se
+      // redibuja por ella (con tasa manual, `before` nunca coincide y se entraría en un bucle).
+      if (!t || t.fetchedOn !== ctx.today) { trmRequested = null; return; }
       if (t.value !== before && document.body.dataset.route === '/') ctx.refresh();
     });
   }

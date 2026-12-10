@@ -356,11 +356,15 @@ function registerServiceWorker() {
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadController || announced) return;
     announced = true;
-    toast('Hay una versión nueva de la app', {
+    const show = () => toast('Hay una versión nueva de la app', {
       actionLabel: 'Actualizar',
       duration: Infinity,
       onAction: () => { flushPendingSaves(); location.reload(); },
     });
+    // Con una hoja abierta, el aviso se borraría al cerrarla: se muestra cuando se cierre.
+    const dlg = [...document.querySelectorAll('dialog[open]')].pop();
+    if (dlg) dlg.addEventListener('close', () => setTimeout(show, 0), { once: true });
+    else show();
   });
 }
 

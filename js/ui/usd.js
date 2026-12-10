@@ -76,8 +76,7 @@ export function render(el, ctx) {
   if (trmRequested !== ctx.today) {
     trmRequested = ctx.today;
     getTrm(ctx.today).then((t) => {
-      if (!t || t.fetchedOn !== ctx.today) trmRequested = null;
-      if (!t) return;
+      if (!t || t.fetchedOn !== ctx.today) { trmRequested = null; return; }   // solo una TRM fresca redibuja
       if (t.value !== trm?.value && document.body.dataset.route === '/patrimonio') ctx.refresh();
     });
   }

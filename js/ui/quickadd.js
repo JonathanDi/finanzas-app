@@ -20,6 +20,12 @@ function yesterdayStr() {
   return todayStr(d);
 }
 
+function dayBeforeYesterdayStr() {
+  const d = new Date();
+  d.setDate(d.getDate() - 2);
+  return todayStr(d);
+}
+
 /** Categorías del tipo, las más usadas primero. */
 function sortedCategories(data, type) {
   const uses = new Map();
@@ -80,7 +86,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
       </div>
       <label class="field">
         <span>Descripción</span>
-        <input id="qa-desc" class="input" type="text" autocomplete="off" enterkeyhint="done"
+        <input id="qa-desc" class="input" type="text" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done"
           placeholder="ej. almuerzo 17000" value="${esc(init.description || '')}">
       </label>
       <div class="field">
@@ -104,6 +110,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
         <div class="chips date-chips">
           <button type="button" class="chip" data-date="today">Hoy</button>
           <button type="button" class="chip" data-date="yesterday">Ayer</button>
+          <button type="button" class="chip" data-date="daybefore">Anteayer</button>
           <input id="qa-date" class="input date-input" type="date" aria-label="Fecha" value="${esc(init.date || todayStr())}">
         </div>
       </div>
@@ -186,6 +193,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     const v = dateEl.value;
     root.querySelector('[data-date="today"]').setAttribute('aria-pressed', String(v === todayStr()));
     root.querySelector('[data-date="yesterday"]').setAttribute('aria-pressed', String(v === yesterdayStr()));
+    root.querySelector('[data-date="daybefore"]').setAttribute('aria-pressed', String(v === dayBeforeYesterdayStr()));
   }
 
   function setType(type) {
@@ -333,6 +341,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   loanSel.addEventListener('change', () => { st.loanId = loanSel.value || null; st.loanTouched = true; });
   root.querySelector('[data-date="today"]').addEventListener('click', () => { dateEl.value = todayStr(); paintDate(); });
   root.querySelector('[data-date="yesterday"]').addEventListener('click', () => { dateEl.value = yesterdayStr(); paintDate(); });
+  root.querySelector('[data-date="daybefore"]').addEventListener('click', () => { dateEl.value = dayBeforeYesterdayStr(); paintDate(); });
   dateEl.addEventListener('change', paintDate);
   amountEl.addEventListener('input', () => { st.amountAuto = false; });
   descEl.addEventListener('input', onDescription);
