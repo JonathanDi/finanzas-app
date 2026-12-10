@@ -165,6 +165,7 @@ async function markBought(item, ctx) {
     cancel: 'No, gracias',
   });
   if (register) ctx.quickAdd({ prefill: { type: 'expense', amount: item.price, description: item.name } });
+  else toast(`${item.name} marcado como comprado`, { actionLabel: 'Deshacer', onAction: () => store.put('wishlist', item) });
 }
 
 function editSheet(item) {

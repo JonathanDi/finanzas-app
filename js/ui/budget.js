@@ -30,7 +30,7 @@ export function render(el, ctx) {
       <section class="card span-4 plan-card" aria-labelledby="plan-title">
         <div class="card-head"><h2 id="plan-title">Plan del mes</h2></div>
         <label class="field">
-          <span>Ingreso esperado</span>
+          <span>Ingreso esperado <small class="muted">(igual para todos los meses)</small></span>
           ${moneyInputHtml({ name: 'income', value: income, attrs: 'data-focus-key="income"' })}
         </label>
         <dl class="kv-list">
@@ -99,6 +99,14 @@ async function copyPrevious(ctx, budgetOf) {
     });
     if (!ok) return;
   }
-  await store.bulkPut('budgets', source.map((b) => createBudget({ month: ctx.month, categoryId: b.categoryId, amount: b.amount })));
-  toast(`Presupuesto copiado de ${monthLabel(prev)} ✓`);
+  // Montos previos de las categorías que se van a sobrescribir, para poder deshacer.
+  // "Reemplazar" es literal: las categorías sin monto en el mes anterior quedan en 0.
+  const copied = new Map(source.map((b) => [b.categoryId, b.amount]));
+  for (const [catId, b] of budgetOf) if (b.amount > 0 && !copied.has(catId)) copied.set(catId, 0);
+  const before = [...copied.keys()].map((categoryId) => createBudget({ month: ctx.month, categoryId, amount: budgetOf.get(categoryId)?.amount || 0 }));
+  await store.bulkPut('budgets', [...copied].map(([categoryId, amount]) => createBudget({ month: ctx.month, categoryId, amount })));
+  toast(`Presupuesto copiado de ${monthLabel(prev)} ✓`, {
+    actionLabel: 'Deshacer',
+    onAction: () => store.bulkPut('budgets', before),
+  });
 }

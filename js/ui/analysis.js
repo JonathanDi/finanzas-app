@@ -100,7 +100,7 @@ function healthTiles(h, ctx) {
       <div class="sub">${rate == null ? 'Sin ingresos este mes' : `Meta ${goal} % · (ingresos − gastos) / ingresos`}</div></div>
     <div class="kpi"><div class="label">Meses de supervivencia</div>
       <div class="value ${runCls}">${runway == null ? '—' : `${esc(runway.toLocaleString('es-CO', { maximumFractionDigits: 1 }))} <small>meses</small>`}</div>
-      <div class="sub">${runway == null ? 'Aún sin gastos para estimarlo' : `${esc(money(Math.max(0, h.avgMonthlyExpense)))}/mes de gasto promedio`}${Number(ctx.settings.openingBalance) > 0 ? '' : ' · <a href="#/ajustes">define tu saldo inicial</a>'}</div></div>
+      <div class="sub">${runway == null ? 'Aún sin gastos para estimarlo' : `${esc(money(Math.max(0, h.avgMonthlyExpense)))}/mes de gasto promedio`}${Object.values(openingsFromSettings(ctx.settings)).some((v) => Number(v) > 0) ? '' : ' · <a href="#/ajustes">define tu saldo inicial</a>'}</div></div>
     <div class="kpi"><div class="label">Categoría que más subió</div>
       <div class="value">${t ? `${esc(t.icon)} ${esc(t.name)}` : '—'}</div>
       <div class="sub ${t ? 'bad' : ''}">${t ? `▲ ${esc(pct(t.pct))} vs. mes anterior (+${esc(moneyShort(t.delta))})` : 'Sin alzas relevantes frente al mes anterior'}</div></div>

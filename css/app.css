@@ -158,6 +158,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .topbar-actions .icon-btn { width: 40px; height: 40px; }
 .privacy-btn[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-soft); }
 .privacy-btn svg[hidden] { display: none; }
+/* Modo privacidad: los campos de dinero también se ocultan; al enfocarlos se ven para poder editar. */
+body.privacy .money-input:not(:focus) { -webkit-text-security: disc; text-security: disc; }
 @media (max-width: 479px) {
   .topbar { gap: 4px; }
   .brand span { display: none; }

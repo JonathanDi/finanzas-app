@@ -6,7 +6,7 @@ import { todayStr, monthKey } from './model.js';
 import { addMonths, setPrivacy } from './format.js';
 import { destroyCharts } from './ui/charts.js';
 import { openQuickAdd } from './ui/quickadd.js';
-import { toast, monthNav, readLocal, writeLocal } from './ui/components.js';
+import { toast, monthNav, readLocal, writeLocal, flushPendingSaves } from './ui/components.js';
 import { applyRecurring } from './recurring.js';
 import { openStorageSheet, backupIsStale, lastExportAt } from './ui/storage.js';
 import * as home from './ui/home.js';
@@ -340,7 +340,24 @@ function bindGlobalEvents() {
 
 function registerServiceWorker() {
   if (!('serviceWorker' in navigator) || location.protocol === 'file:') return;
-  navigator.serviceWorker.register('./sw.js').catch((err) => console.warn('[sw] registro falló', err));
+  // En la primera instalación no hay controlador previo: no hay nada "nuevo" que anunciar.
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.register('./sw.js').then((reg) => {
+    // Instalada en el iPhone la app casi nunca se recarga: al volver a ella se busca una versión nueva.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') reg.update().catch(() => {});
+    });
+  }).catch((err) => console.warn('[sw] registro falló', err));
+  let announced = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || announced) return;
+    announced = true;
+    toast('Hay una versión nueva de la app', {
+      actionLabel: 'Actualizar',
+      duration: Infinity,
+      onAction: () => { flushPendingSaves(); location.reload(); },
+    });
+  });
 }
 
 async function start() {
