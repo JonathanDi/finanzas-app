@@ -87,9 +87,19 @@ export function render(el, ctx) {
       b.textContent = open[key] ? 'Ver menos' : b.dataset.label;
       return;
     }
-    dismissed.add(b.dataset.dismiss);
+    const id = b.dataset.dismiss;
+    dismissed.add(id);
     writeLocal(DISMISSED_KEY, [...dismissed].slice(-200));
     b.closest('li').remove();
+    toast('Alerta descartada', {
+      actionLabel: 'Deshacer',
+      onAction: () => {
+        const list = new Set(readLocal(DISMISSED_KEY, []));
+        list.delete(id);
+        writeLocal(DISMISSED_KEY, [...list]);
+        if (document.body.dataset.route === '/') ctx.refresh();
+      },
+    });
   });
 
   if (ctx.isDesktop && s.expense > 0) {

@@ -158,13 +158,14 @@ export function confirmDialog({ title, message = '', ok = 'Aceptar', cancel = 'C
     dlg.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { result = b.value === 'yes'; dlg.close(); }));
     dlg.onclose = () => resolve(result);
     dlg.showModal();
-    dlg.querySelector('button[value="yes"]').focus();
+    // En acciones destructivas el foco inicial va a Cancelar: un Enter accidental no borra nada.
+    dlg.querySelector(danger ? 'button[value="no"]' : 'button[value="yes"]').focus();
   });
 }
 
 /* ---------- Toasts ---------- */
 
-export function toast(message, { actionLabel, onAction, duration = 5000 } = {}) {
+export function toast(message, { actionLabel, onAction, duration = actionLabel ? 9000 : 5000 } = {}) {
   // Con una hoja modal abierta, el resto de la página queda inerte: el toast va dentro de ella.
   const dlg = [...document.querySelectorAll('dialog[open]')].pop();
   let host = document.getElementById('toasts');
@@ -182,7 +183,15 @@ export function toast(message, { actionLabel, onAction, duration = 5000 } = {}) 
   const dismiss = () => el.remove();
   if (actionLabel) el.querySelector('button').addEventListener('click', () => { dismiss(); onAction?.(); });
   host.appendChild(el);
-  setTimeout(dismiss, duration);
+  if (!Number.isFinite(duration)) return;
+  // Mientras el dedo, el puntero o el foco están sobre el aviso, no se cierra (da tiempo a Deshacer).
+  let timer = setTimeout(dismiss, duration);
+  const pause = () => clearTimeout(timer);
+  const resume = () => { clearTimeout(timer); timer = setTimeout(dismiss, 3000); };
+  el.addEventListener('pointerenter', pause);
+  el.addEventListener('pointerleave', resume);
+  el.addEventListener('focusin', pause);
+  el.addEventListener('focusout', resume);
 }
 
 /* ---------- Fragmentos ---------- */

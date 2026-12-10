@@ -77,6 +77,17 @@ export function render(el, ctx) {
     paint();
   });
   listEl.addEventListener('click', (e) => {
+    if (e.target.closest('[data-clear-filters]')) {
+      Object.assign(filters, { type: 'all', q: '', account: '' });
+      el.querySelector('.search').value = '';
+      el.querySelectorAll('[data-type-filter]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.typeFilter === 'all')));
+      acctSel.value = '';
+      acctSel.classList.remove('active');
+      catSel.value = '';
+      history.replaceState(null, '', '#/movimientos');
+      paint();
+      return;
+    }
     if (!e.target.closest('[data-export]')) return;
     download(`movimientos-${ctx.month}.csv`, transactionsCsv(current, ctx.catMap), 'text/csv');
   });
@@ -95,7 +106,7 @@ function listHtml(txs, ctx) {
   if (!txs.length) {
     const filteredOut = ctx.transactions.some((t) => t.date.startsWith(ctx.month));
     return `<div class="card">${emptyState('🧾', filteredOut ? 'Ningún movimiento coincide con los filtros' : 'Aún no hay movimientos este mes',
-      filteredOut ? '' : '<button type="button" class="btn primary" data-action="quick-add">Registrar un gasto</button>')}</div>`;
+      filteredOut ? '<button type="button" class="btn" data-clear-filters>Limpiar filtros</button>' : '<button type="button" class="btn primary" data-action="quick-add">Registrar un gasto</button>')}</div>`;
   }
 
   const days = new Map();

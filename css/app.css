@@ -13,6 +13,7 @@
   --ink-2: #4a4a46;
   --muted: #6b6a65;
   --line: rgba(20, 20, 19, .09);
+  --line-strong: rgba(20, 20, 19, .26);   /* bordes de campos: contraste >= 3:1 (WCAG 1.4.11) */
   --grid: #e3e2dc;
   --axis: #c3c2b7;
   --accent: #2a78d6;
@@ -58,6 +59,7 @@
     --ink-2: #cac9c1;
     --muted: #9e9c94;
     --line: rgba(255, 255, 255, .09);
+    --line-strong: rgba(255, 255, 255, .24);
     --grid: #2c2c2a;
     --axis: #3a3a37;
     --accent: #3987e5;
@@ -85,6 +87,7 @@
   --ink-2: #cac9c1;
   --muted: #9e9c94;
   --line: rgba(255, 255, 255, .09);
+  --line-strong: rgba(255, 255, 255, .24);
   --grid: #2c2c2a;
   --axis: #3a3a37;
   --accent: #3987e5;
@@ -244,7 +247,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 }
 .nav a {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 0;
-  color: var(--muted); text-decoration: none; font-size: .6875rem; font-weight: 500; letter-spacing: -.01em;
+  color: var(--muted); text-decoration: none; font-size: .75rem; font-weight: 500; letter-spacing: -.01em;
 }
 .nav a span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav a svg { width: 24px; height: 24px; padding: 3px 16px; box-sizing: content-box; border-radius: 999px; transition: background .15s; }
@@ -403,7 +406,7 @@ a.kpi:hover, .kpi > summary:hover { background: color-mix(in srgb, var(--surface
 .cat-name .status-tag { flex: none; }
 .cat-amt { text-align: right; font-size: .875rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cat-amt .of { color: var(--muted); }
-.status-tag { display: inline-flex; align-items: center; gap: 4px; font-size: .6875rem; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--ink-2); margin-left: 6px; vertical-align: 1px; white-space: nowrap; }
+.status-tag { display: inline-flex; align-items: center; gap: 4px; font-size: .75rem; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--ink-2); margin-left: 6px; vertical-align: 1px; white-space: nowrap; }
 .status-tag.warn { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn-ink); }
 .status-tag.over { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger-ink); }
 .status-tag.good { background: color-mix(in srgb, var(--good) 16%, transparent); color: var(--good-ink); }
@@ -500,7 +503,7 @@ a.kpi:hover, .kpi > summary:hover { background: color-mix(in srgb, var(--surface
 input, select, textarea { font-size: 16px; }
 .input, select.input, textarea.input {
   width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border-radius: var(--radius-sm);
-  border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); font-size: 16px;
+  border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--ink); font-size: 16px;
 }
 select.input {
   -webkit-appearance: none; appearance: none; padding-right: 34px; text-overflow: ellipsis;
@@ -806,6 +809,11 @@ code { font: .85em ui-monospace, SFMono-Regular, Consolas, monospace; background
 
 /* ---------- Teclado: el atajo no se muestra en pantallas táctiles ---------- */
 @media (pointer: coarse) { .nav .nav-add kbd { display: none; } }
+/* Objetivos táctiles de al menos 44px en las acciones de las alertas. */
+@media (pointer: coarse) {
+  .alert .a-action { min-height: 44px; }
+  .alert .dismiss { width: 44px; height: 44px; }
+}
 
 /* ---------- Pestañas internas (Planificación, Patrimonio) ---------- */
 .subtabs { display: flex; gap: 4px; margin: 4px 0 8px; border-bottom: 1px solid var(--line); }

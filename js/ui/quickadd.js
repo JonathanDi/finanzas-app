@@ -255,16 +255,32 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   async function save({ another }) {
     const rec = buildTx();
     const errors = validateTransaction(rec);
-    if (errors.length) { errorsEl.textContent = errors.join(' '); return; }
+    if (errors.length) {
+      errorsEl.textContent = errors.join(' ');
+      // Con el teclado abierto el mensaje queda fuera de vista: se lleva el foco al campo con problema.
+      const badAmount = !(rec.amount > 0);
+      amountEl.setAttribute('aria-invalid', String(badAmount));
+      if (badAmount) amountEl.focus();
+      errorsEl.scrollIntoView({ block: 'nearest' });
+      return;
+    }
     errorsEl.textContent = '';
+    amountEl.removeAttribute('aria-invalid');
     const saved = await store.put('transactions', rec);
     if (rec.type !== TX.TRANSFER) writeLocal(LAST_ACCOUNT_KEY, rec.accountId);
     await saveTemplateIfAsked(rec);
     const undo = editing
       ? () => store.put('transactions', tx)
       : () => store.remove('transactions', saved.id);
-    toast(root.querySelector('#qa-recurring')?.checked ? 'Guardado ✓ · se repetirá cada mes' : 'Guardado ✓', { actionLabel: 'Deshacer', onAction: undo });
-    if (!another) { closeSheet(); return; }
+    // El aviso dice qué se guardó (la categoría pudo salir del autocategorizador).
+    const cat = data.catMap.get(rec.categoryId);
+    const what = rec.type === TX.TRANSFER ? 'Traslado' : `${cat ? `${cat.icon || ''} ${cat.name}`.trim() : 'Movimiento'}`;
+    const repeats = root.querySelector('#qa-recurring')?.checked ? ' · se repetirá cada mes' : '';
+    const msg = `${what} · ${money(rec.amount)} ${editing ? 'actualizado' : 'guardado'} ✓${repeats}`;
+    // Primero se cierra la hoja: un toast creado dentro del diálogo se borra al cerrarlo (y con él, Deshacer).
+    if (!another) closeSheet();
+    toast(msg, { actionLabel: 'Deshacer', onAction: undo });
+    if (!another) return;
     amountEl.value = '';
     descEl.value = '';
     for (const id of ['#qa-recurring', '#qa-template']) { const c = root.querySelector(id); if (c) c.checked = false; }

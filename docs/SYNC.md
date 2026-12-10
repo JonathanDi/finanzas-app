@@ -54,6 +54,12 @@ duplica nada.
   Los datos viven únicamente en `finanzas-data`, que es privado.
 - **Si pierdes un dispositivo:** revoca el token en <https://github.com/settings/personal-access-tokens>,
   crea uno nuevo y configúralo en los dispositivos que sigues usando.
+- **No publiques otros sitios de GitHub Pages en la misma cuenta.** Todo lo que se sirve en
+  `jonathandi.github.io/…` comparte origen con la app: cualquier otra página publicada ahí podría leer
+  el IndexedDB de este navegador (datos y token). Si algún día necesitas otro sitio Pages, publícalo
+  desde otra cuenta o mueve la app a un subdominio propio.
+- El historial del repositorio de datos es permanente: borrar un movimiento en la app no lo quita
+  de los commits anteriores.
 
 ## Cómo resuelve conflictos
 
