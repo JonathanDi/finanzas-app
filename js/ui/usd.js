@@ -23,7 +23,7 @@ const KIND = {
 };
 const SHOWN = 15;
 let showAll = false;
-let trmRequested = false;
+let trmRequested = null;   // día de la última consulta
 let dataRef = { categories: [] };   // últimos datos cargados (categorías para el gasto pagado desde OnTop)
 
 /** Abre la hoja de conversión USD → COP (la usa el tipo "Cambio de divisa" de Nuevo movimiento). */
@@ -73,10 +73,12 @@ export function render(el, ctx) {
   const acc = usdAccount({ moves: ctx.usd, transactions: ctx.transactions, month: ctx.thisMonth });
   const trm = cachedTrm();
   // Una consulta por sesión; al llegar una TRM distinta se redibuja (solo si seguimos en esta vista).
-  if (!trmRequested) {
-    trmRequested = true;
+  if (trmRequested !== ctx.today) {
+    trmRequested = ctx.today;
     getTrm(ctx.today).then((t) => {
-      if (t && t.value !== trm?.value && document.body.dataset.route === '/patrimonio') ctx.refresh();
+      if (!t || t.fetchedOn !== ctx.today) trmRequested = null;
+      if (!t) return;
+      if (t.value !== trm?.value && document.body.dataset.route === '/patrimonio') ctx.refresh();
     });
   }
 

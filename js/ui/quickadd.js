@@ -1,7 +1,7 @@
 // Hoja de captura rápida (crear / editar movimiento).
 
 import * as store from '../store.js';
-import { parseQuickEntry, suggestCategory } from '../categorizer.js';
+import { parseQuickEntry, suggestCategory, normalize } from '../categorizer.js';
 import { TX, LOAN, LOAN_CATEGORY, ACCOUNTS, DEFAULT_ACCOUNT, ACCOUNT_IDS, accountOf, accountName, createTransaction, validateTransaction, todayStr } from '../model.js';
 import { loanStatus } from '../analytics.js';
 import { createTemplate, templateToTransaction } from '../recurring.js';
@@ -113,7 +113,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
       </div>`}
       <p class="errors" role="alert"></p>
       <div class="btn-row end sheet-actions">
-        ${editing ? '<button type="button" class="btn ghost danger" data-delete>Eliminar</button>' : '<button type="button" class="btn" data-another>Guardar y otro</button>'}
+        ${editing ? '<button type="button" class="btn ghost danger" data-delete>Eliminar</button><button type="button" class="btn" data-duplicate title="Abre uno nuevo igual, con fecha de hoy">Duplicar</button>' : '<button type="button" class="btn" data-another>Guardar y otro</button>'}
         <button type="submit" class="btn primary grow">Guardar</button>
       </div>
     </form>`);
@@ -196,6 +196,18 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     paintChips();
   }
 
+  /** Monto del movimiento más reciente con la misma descripción (≥ 3 letras), o null. */
+  function lastAmountFor(desc) {
+    const key = normalize(desc || '');
+    if (key.length < 3) return null;
+    let best = null;
+    for (const t of data.transactions) {
+      if (t.deleted || t.type === TX.TRANSFER || !(t.amount > 0) || normalize(t.description || '') !== key) continue;
+      if (!best || t.date > best.date) best = t;
+    }
+    return best ? best.amount : null;
+  }
+
   function onDescription() {
     const text = descEl.value;
     const parsed = parseQuickEntry(text);
@@ -203,9 +215,11 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     if (parsed.amount != null && (!amountEl.value || st.amountAuto)) {
       amountEl.value = number(parsed.amount);
       st.amountAuto = true;
-    } else if (parsed.amount == null && st.amountAuto) {
-      amountEl.value = '';
-      st.amountAuto = false;
+    } else if (parsed.amount == null && (!amountEl.value || st.amountAuto)) {
+      // Sin monto escrito: se propone el de la última vez con la misma descripción (editable).
+      const usual = editing ? null : lastAmountFor(parsed.description);
+      amountEl.value = usual ? number(usual) : '';
+      st.amountAuto = Boolean(usual);
     }
     if (st.manualCat || st.type === TX.TRANSFER) return;
     const sug = suggestCategory(parsed.description, { categories: data.categories, transactions: data.transactions });
@@ -337,6 +351,11 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     toast(`${t.name} registrado ✓`, { actionLabel: 'Deshacer', onAction: () => store.remove('transactions', saved.id) });
   });
   root.querySelector('[data-another]')?.addEventListener('click', () => save({ another: true }));
+  // Duplicar: un movimiento nuevo con los mismos datos y fecha de hoy (el mismo almuerzo, el mismo taxi).
+  root.querySelector('[data-duplicate]')?.addEventListener('click', () => {
+    const { type, amount, description, categoryId, accountId, toAccountId, loanId } = tx;
+    openQuickAdd({ data, prefill: { type, amount, description, categoryId, accountId, toAccountId, loanId, date: todayStr() } });
+  });
   root.querySelector('[data-delete]')?.addEventListener('click', async () => {
     const ok = await confirmDialog({ title: '¿Eliminar este movimiento?', ok: 'Eliminar', danger: true });
     if (!ok) return;

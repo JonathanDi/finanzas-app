@@ -302,7 +302,7 @@ async function runSync() {
     setStatus({ state: 'idle', lastSyncAt: at, error: null, pending: dirtySeq > syncedSeq });
     return { pushed: totals.pushed, pulled: totals.pulled, at };
   } catch (err) {
-    setStatus({ state: 'error', error: err.message });
+    setStatus({ state: 'error', error: err.message, offline: navigator.onLine === false });
     throw err;
   }
 }

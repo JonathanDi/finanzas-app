@@ -213,7 +213,8 @@ export async function openStorageSheet(ctx) {
     } catch (err) { toast(err.message, { duration: 8000 }); }
   });
   inner.querySelector('[data-st-sync]')?.addEventListener('click', async (e) => {
-    e.currentTarget.disabled = true;
+    const btn = e.currentTarget;   // después del await, e.currentTarget ya es null
+    btn.disabled = true;
     try {
       sync.startAutoSync();
       const r = await sync.syncNow();
@@ -221,7 +222,7 @@ export async function openStorageSheet(ctx) {
       closeSheet();
     } catch (err) {
       toast(err.message, { duration: 8000 });
-      e.currentTarget.disabled = false;
+      btn.disabled = false;
     }
   });
 }

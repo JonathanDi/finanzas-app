@@ -29,14 +29,18 @@ export function summarize(ctx, month = ctx.month) {
   });
 }
 
-let trmRequested = false;
+let trmRequested = null;   // día de la última consulta (la app instalada puede quedar abierta varios días)
 
 export function render(el, ctx) {
   // La tasa para valorar los dólares: una consulta de TRM por sesión; si cambia, se redibuja.
-  if (!trmRequested) {
-    trmRequested = true;
+  if (trmRequested !== ctx.today) {
+    trmRequested = ctx.today;
     const before = effectiveRate(ctx.settings)?.value;
-    getTrm(ctx.today).then((t) => { if (t && t.value !== before && document.body.dataset.route === '/') ctx.refresh(); });
+    getTrm(ctx.today).then((t) => {
+      if (!t || t.fetchedOn !== ctx.today) trmRequested = null;   // sin red (o solo la de otro día): se reintenta en el próximo render
+      if (!t) return;
+      if (t.value !== before && document.body.dataset.route === '/') ctx.refresh();
+    });
   }
   if (!ctx.transactions.length && !ctx.budgets.length && !ctx.loans.length) {
     el.innerHTML = onboarding();
@@ -181,7 +185,7 @@ function liquidTile(ctx) {
   return `<div class="kpi hero k-liquid">
     <div class="label">COP disponibles</div>
     <div class="value hero-value ${total >= 0 ? '' : 'bad'}">${total < 0 ? '−' : ''}${esc(money(Math.abs(total)))}</div>
-    <div class="sub">Lo que tienes hoy en pesos, sin contar dólares</div>
+    <div class="sub">${total < 0 ? 'Saldo negativo: ¿falta tu saldo inicial? <a href="#/ajustes">Configúralo</a>' : 'Lo que tienes hoy en pesos, sin contar dólares'}</div>
     <ul class="acct-list" aria-label="Saldo por cuenta">${accounts}</ul>
   </div>`;
 }
@@ -191,7 +195,7 @@ function flowTile(s) {
   const cls = s.net >= 0 ? 'good' : 'bad';
   const sub = s.income > 0
     ? `Entró <strong>${esc(moneyShort(s.income))}</strong> · Salió <strong>${esc(moneyShort(s.expense))}</strong>`
-    : `Salió <strong>${esc(moneyShort(s.expense))}</strong> · <button type="button" class="link-btn" data-add-income>Registra ingresos</button>`;
+    : `Salió <strong>${esc(moneyShort(s.expense))}</strong> <button type="button" class="link-btn own-line" data-add-income>Registra ingresos</button>`;
   return `<div class="kpi k-flow">
     <div class="label">Flujo neto del mes</div>
     <div class="value ${cls}">${s.net < 0 ? '−' : s.net > 0 ? '+' : ''}${esc(money(Math.abs(s.net)))}</div>
@@ -348,7 +352,7 @@ function alertsCard(alerts) {
 
 function categoriesCard(s) {
   if (!s.byCategory.length) {
-    return `<section class="card"><div class="card-head"><h2>Categorías</h2></div>${emptyState('🧾', 'Aún no hay movimientos este mes')}</section>`;
+    return `<section class="card"><div class="card-head"><h2>Categorías</h2></div>${emptyState('🧾', 'Cuando registres gastos verás aquí en qué se va tu dinero', '<button type="button" class="btn primary" data-action="quick-add">Registrar un gasto</button>')}</section>`;
   }
   return `<section class="card ${open.cats ? 'show-all' : ''}" aria-labelledby="cats-title">
     <div class="card-head"><h2 id="cats-title">Categorías</h2><a href="#/presupuesto">Presupuesto</a></div>

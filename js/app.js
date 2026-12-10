@@ -15,6 +15,7 @@ import * as planning from './ui/planning.js';
 import * as wealth from './ui/wealth.js';
 import * as analysis from './ui/analysis.js';
 import * as settings from './ui/settings.js';
+import * as dollars from './ui/usd.js';
 
 // 5 secciones + Ajustes (engranaje de la barra superior).
 const ROUTES = {
@@ -243,6 +244,8 @@ const hhmm = (iso) => new Date(iso).toLocaleTimeString('es-CO', { hour: '2-digit
 function syncLabel(s) {
   if (s.state === 'off') return ['Local', 'Local'];
   if (s.state === 'syncing') return ['Sincronizando…', 'Sincronizando…'];
+  if (s.state === 'error' && s.offline) return ['Sin conexión', 'Sin red'];
+  if (s.state === 'error' && /^Token/.test(s.error || '')) return ['⚠ Token vencido', '⚠ Token'];
   if (s.state === 'error') return ['⚠ Error', '⚠ Error'];
   if (s.pending || !s.lastSyncAt) return ['Sincronizar', 'Sincronizar'];
   return [`✓ Sincronizado ${hhmm(s.lastSyncAt)}`, `✓ ${hhmm(s.lastSyncAt)}`];
@@ -252,7 +255,8 @@ function bindSyncStatus() {
   const btn = document.getElementById('sync-status');
   sync.onStatus((s) => {
     const [label, short] = syncLabel(s);
-    btn.dataset.state = s.state;
+    // Sin red no es un error: el listener 'online' reintenta solo (ver sync.js).
+    btn.dataset.state = s.state === 'error' && s.offline ? 'offline' : s.state;
     btn.dataset.pending = String(Boolean(s.pending) && s.state !== 'off');
     btn.querySelector('.sync-label').textContent = label;
     btn.querySelector('.sync-label').dataset.short = short;
@@ -361,6 +365,11 @@ function registerServiceWorker() {
 }
 
 async function start() {
+  // Un guardado que falla por falta de espacio no puede pasar en silencio: el movimiento se perdería.
+  window.addEventListener('unhandledrejection', (e) => {
+    if (e.reason?.name !== 'QuotaExceededError') return;
+    toast('Sin espacio para guardar. Exporta un respaldo y libera almacenamiento del dispositivo.', { duration: 12000 });
+  });
   // Pide almacenamiento persistente para que iOS/Chrome no borren IndexedDB por falta de espacio o
   // inactividad. Si el navegador lo niega o no lo soporta, la app funciona igual.
   try { navigator.storage?.persist?.()?.catch?.(() => {}); } catch { /* sin soporte */ }
