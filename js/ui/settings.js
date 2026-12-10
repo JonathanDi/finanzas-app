@@ -151,7 +151,7 @@ function prefsCard(s) {
   <section class="card group" aria-labelledby="prefs-title">
     <label class="set-row"><span>Ingreso mensual esperado</span>
       ${moneyInputHtml({ name: 'monthlyIncomeExpected', value: s.monthlyIncomeExpected, attrs: 'data-pref data-focus-key="pref-income"' })}</label>
-    <label class="set-row"><span>Saldo inicial en pesos <small>base del Balance disponible</small></span>
+    <label class="set-row"><span>Saldo inicial en pesos <small>lo que tenías en bancos y efectivo al empezar; base de «COP disponibles»</small></span>
       ${moneyInputHtml({ name: 'openingBalance', value: s.openingBalance, attrs: 'data-pref data-focus-key="pref-opening"' })}</label>
     <label class="set-row"><span>Meta de ahorro <small>% del ingreso</small></span>
       <input class="input num" type="number" inputmode="numeric" pattern="[0-9]*" min="0" max="100" step="1" name="savingsGoalPct" value="${esc(s.savingsGoalPct)}" data-pref data-focus-key="pref-goal"></label>

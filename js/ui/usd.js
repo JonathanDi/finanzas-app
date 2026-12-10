@@ -458,7 +458,7 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
       </div>
       <label class="field"><span>Monto (US$)</span>${usdInputHtml('cents', m.cents, 'Monto en dólares')}<small class="hint" data-avail></small></label>
       <label class="field" data-in-only><span>Pesos que pagaste (si los compraste)</span>${moneyInputHtml({ name: 'buyCop', value: m.kind === USD.IN ? m.cop : 0, label: 'Pesos pagados por la compra de dólares' })}
-        <small class="hint">Opcional. Con esto se calcula tu costo promedio. Se descuenta de tu Balance disponible.</small></label>
+        <small class="hint">Opcional. Con esto se calcula tu costo promedio. Se descuenta de tus COP disponibles.</small></label>
       <div class="form-grid" data-out-only>
         <label class="field"><span>Pesos que llegaron o se pagaron (neto de fee)</span>${moneyInputHtml({ name: 'cop', value: m.cop, label: 'Pesos que llegaron o se pagaron' })}
           <small class="hint" data-cop-hint></small></label>

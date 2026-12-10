@@ -166,13 +166,16 @@ function kpis(s, ctx, loanStatuses) {
 /** Balance disponible real: lo que tienes hoy en pesos (ver analytics.liquidity). */
 function liquidTile(ctx) {
   const total = liquidity({ transactions: ctx.transactions, usd: ctx.usd, loans: ctx.loans, openingBalance: ctx.settings.openingBalance, today: ctx.today });
-  const needsBase = !(Number(ctx.settings.openingBalance) > 0);
+  const opening = Number(ctx.settings.openingBalance) || 0;
+  const moved = total - opening;
+  const needsBase = !(opening > 0);
+  const signed = (n) => `${n < 0 ? '−' : '+'} ${esc(moneyShort(Math.abs(n)))}`;
   return `<div class="kpi hero k-liquid">
-    <div class="label">Balance disponible real</div>
+    <div class="label">COP disponibles</div>
     <div class="value hero-value ${total >= 0 ? '' : 'bad'}">${total < 0 ? '−' : ''}${esc(money(Math.abs(total)))}</div>
     <div class="sub">${needsBase
-    ? '<a href="#/ajustes">Define tu saldo inicial</a> para que coincida con tu banco'
-    : 'Pesos disponibles hoy (saldo inicial + movimientos)'}</div>
+    ? 'Lo que tienes hoy en pesos. <a href="#/ajustes">Define tu saldo inicial</a> para que coincida con tu banco'
+    : `Lo que tienes hoy en pesos, sin contar dólares<br>Saldo inicial <strong>${esc(moneyShort(opening))}</strong> ${signed(moved)} de movimientos`}</div>
   </div>`;
 }
 
