@@ -1,7 +1,7 @@
 // Vista Análisis: tendencia 6 meses, matriz categoría×mes, patrón semanal, gasto diario,
 // mayores gastos y gasto sin presupuesto.
 
-import { monthlyTrend, categoryMonthlyMatrix, weekdayPattern, dailySeries, usdFeesMonthly, healthMetrics, liquidity } from '../analytics.js';
+import { monthlyTrend, categoryMonthlyMatrix, weekdayPattern, dailySeries, usdFeesMonthly, healthMetrics, liquidity, openingsFromSettings } from '../analytics.js';
 import { esc, money, moneyShort, monthLabel, pct, usd } from '../format.js';
 import { viewHead, emptyState, meter, txItem } from './components.js';
 import { summarize } from './home.js';
@@ -17,7 +17,7 @@ export function render(el, ctx) {
   const daily = dailySeries({ transactions: ctx.transactions, budgets: ctx.budgets, month: ctx.month });
   const fees = usdFeesMonthly({ moves: ctx.usd, transactions: ctx.transactions, endMonth: ctx.month, months: MONTHS });
   const hasTrend = trend.some((m) => m.income || m.expense);
-  const liquid = liquidity({ transactions: ctx.transactions, usd: ctx.usd, loans: ctx.loans, openingBalance: ctx.settings.openingBalance, today: ctx.today });
+  const liquid = liquidity({ transactions: ctx.transactions, usd: ctx.usd, loans: ctx.loans, openings: openingsFromSettings(ctx.settings), today: ctx.today });
   const health = healthMetrics({ transactions: ctx.transactions, categories: ctx.categories, month: ctx.month, liquid });
 
   el.innerHTML = `

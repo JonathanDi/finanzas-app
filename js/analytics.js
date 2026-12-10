@@ -1,7 +1,7 @@
 // Cálculos puros de analítica. Sin DOM ni reloj: la fecha de hoy se inyecta como 'YYYY-MM-DD'.
 // Ver contrato en ARCHITECTURE.md.
 
-import { TX, LOAN, LOAN_CATEGORY, USD, USD_FEE_CATEGORY, monthKey } from './model.js';
+import { TX, LOAN, LOAN_CATEGORY, USD, USD_FEE_CATEGORY, ACCOUNTS, DEFAULT_ACCOUNT, accountOf, monthKey } from './model.js';
 import { WEEKDAYS, daysInMonth, addMonths, monthRange, parseDate } from './format.js';
 
 const DEFAULT_WARN_PCT = 0.8;
@@ -646,31 +646,47 @@ export function usdFeesMonthly({ moves, transactions, endMonth, months = 6 } = {
 // ───────────────────────── Liquidez, dólares (costo promedio) y salud financiera ─────────────────────────
 
 /**
- * Balance disponible real en pesos a `today`: saldo inicial + ingresos − gastos + préstamos movidos
- * + pesos recibidos al convertir dólares − pesos pagados al comprar dólares.
+ * Saldos en pesos por cuenta (Banco, Nequi, Efectivo) a `today`: saldo inicial de la cuenta + ingresos − gastos
+ * ± traslados entre cuentas ± préstamos movidos. El dinero de OnTop pasa por el Banco: los pesos recibidos al
+ * convertir suman, y los pagados al comprar dólares restan.
  * Lo que vive en dólares no cuenta hasta que se convierte: el salario en USD (`usdCents` > 0) y los gastos/fees
- * pagados desde OnTop (`usdMoveId`) quedan fuera, porque nunca pasaron por la bolsa en pesos.
+ * pagados desde OnTop (`usdMoveId`) quedan fuera, porque nunca pasaron por las cuentas en pesos.
+ * @param {object} [openings] saldos iniciales por id de cuenta: `{bank, nequi, cash}`
+ * @returns {{bank:number, nequi:number, cash:number, total:number}}
  */
-export function liquidity({ transactions, usd: usdMoves, loans, openingBalance = 0, today } = {}) {
+export function accountBalances({ transactions, usd: usdMoves, loans, openings = {}, today } = {}) {
   const upTo = (d) => !today || String(d) <= today;
-  let total = Number(openingBalance) || 0;
+  const bal = Object.fromEntries(ACCOUNTS.map((a) => [a.id, Number(openings[a.id]) || 0]));
   for (const tx of live(transactions)) {
     if (!upTo(tx.date)) continue;
-    if (isIncome(tx) && !(Number(tx.usdCents) > 0)) total += tx.amount;
-    else if (isExpense(tx) && !tx.usdMoveId) total -= tx.amount;
+    const acc = accountOf(tx);
+    if (tx.type === TX.TRANSFER) {
+      if (!tx.toAccountId) continue;
+      bal[acc] -= tx.amount;
+      bal[tx.toAccountId] += tx.amount;
+    } else if (isIncome(tx) && !(Number(tx.usdCents) > 0)) bal[acc] += tx.amount;
+    else if (isExpense(tx) && !tx.usdMoveId) bal[acc] -= tx.amount;
   }
   for (const m of live(usdMoves)) {
     if (!upTo(m.date)) continue;
     const cop = Number(m.cop) || 0;
-    if (m.kind === USD.CONVERT) total += cop;
-    else if (m.kind === USD.OUT) { if (!m.expenseCategoryId) total += cop; }
-    else total -= cop;   // entrada con pesos pagados = compra de dólares
+    if (m.kind === USD.CONVERT) bal[DEFAULT_ACCOUNT] += cop;
+    else if (m.kind === USD.OUT) { if (!m.expenseCategoryId) bal[DEFAULT_ACCOUNT] += cop; }
+    else bal[DEFAULT_ACCOUNT] -= cop;   // entrada con pesos pagados = compra de dólares
   }
   for (const l of live(loans)) {
     if (!upTo(l.date)) continue;
-    total += l.direction === LOAN.GIVEN ? -(Number(l.principal) || 0) : (Number(l.principal) || 0);
+    bal[accountOf(l)] += l.direction === LOAN.GIVEN ? -(Number(l.principal) || 0) : (Number(l.principal) || 0);
   }
-  return total;
+  return { ...bal, total: ACCOUNTS.reduce((n, a) => n + bal[a.id], 0) };
+}
+
+/** Saldos iniciales por cuenta a partir de los ajustes (`openingBalance`, `openingNequi`, `openingCash`). */
+export const openingsFromSettings = (settings = {}) => Object.fromEntries(ACCOUNTS.map((a) => [a.id, Number(settings[a.opening]) || 0]));
+
+/** COP disponibles: suma de todas las cuentas en pesos (ver accountBalances). */
+export function liquidity({ transactions, usd: usdMoves, loans, openingBalance = 0, openings, today } = {}) {
+  return accountBalances({ transactions, usd: usdMoves, loans, openings: openings || { [DEFAULT_ACCOUNT]: openingBalance }, today }).total;
 }
 
 /**

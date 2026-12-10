@@ -1,6 +1,21 @@
 // Modelo de datos compartido. Ver ARCHITECTURE.md.
 
-export const TX = Object.freeze({ EXPENSE: 'expense', INCOME: 'income' });
+export const TX = Object.freeze({ EXPENSE: 'expense', INCOME: 'income', TRANSFER: 'transfer' });
+
+// Cuentas de pesos. El dinero vive en una de tres bolsas fijas; cada movimiento dice de cuál sale o a cuál entra
+// (`accountId`). Un movimiento viejo sin cuenta cuenta como Banco. Pasar plata de una a otra es un traslado
+// (`type` 'transfer', de `accountId` a `toAccountId`): mueve saldo entre cuentas, no es gasto ni ingreso.
+// El saldo inicial de cada cuenta es un ajuste sincronizado (`opening` de ACCOUNTS).
+export const ACCOUNTS = Object.freeze([
+  Object.freeze({ id: 'bank', name: 'Banco', icon: '🏦', opening: 'openingBalance' }),
+  Object.freeze({ id: 'nequi', name: 'Nequi', icon: '📱', opening: 'openingNequi' }),
+  Object.freeze({ id: 'cash', name: 'Efectivo', icon: '💵', opening: 'openingCash' }),
+]);
+export const DEFAULT_ACCOUNT = 'bank';
+export const ACCOUNT_IDS = Object.freeze(ACCOUNTS.map((a) => a.id));
+export const accountName = (id) => ACCOUNTS.find((a) => a.id === id)?.name || 'Banco';
+/** Cuenta efectiva de un registro: la que trae, o Banco si es anterior a las cuentas. */
+export const accountOf = (rec) => (ACCOUNT_IDS.includes(rec?.accountId) ? rec.accountId : DEFAULT_ACCOUNT);
 export const STORE_NAMES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist', 'loans', 'usd', 'meta']);
 export const SYNCED_STORES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist', 'loans', 'usd']);
 
@@ -87,7 +102,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   lastSyncAt: null,            // hora de la última sincronización exitosa
   lastPushAt: null,            // hora del último envío de cambios al repo
   theme: 'auto',               // 'auto' | 'light' | 'dark'
-  openingBalance: 0,           // saldo en pesos al empezar a usar la app (base del Balance disponible real)
+  openingBalance: 0,           // saldo inicial de la cuenta Banco (base de COP disponibles)
+  openingNequi: 0,             // saldo inicial de Nequi
+  openingCash: 0,              // saldo inicial en efectivo
   usdRate: 0,                  // tasa COP por USD escrita a mano (0 = usar la TRM)
   templates: [],               // plantillas rápidas y recurrentes (ver js/recurring.js); se sincronizan
 });
@@ -127,9 +144,11 @@ export function createTransaction(p = {}) {
   const t = nowISO();
   return {
     id: p.id || newId(),
-    type: p.type === TX.INCOME ? TX.INCOME : TX.EXPENSE,
+    type: p.type === TX.INCOME || p.type === TX.TRANSFER ? p.type : TX.EXPENSE,
     amount: Math.abs(toInt(p.amount)),
     date: p.date || todayStr(),
+    accountId: ACCOUNT_IDS.includes(p.accountId) ? p.accountId : null,   // null = anterior a las cuentas (cuenta como Banco)
+    toAccountId: p.type === TX.TRANSFER && ACCOUNT_IDS.includes(p.toAccountId) ? p.toAccountId : null,   // solo traslados
     categoryId: p.categoryId || 'otros',
     description: (p.description || '').trim(),
     tags: Array.isArray(p.tags) ? p.tags : [],
@@ -201,6 +220,7 @@ export function createLoan(p = {}) {
     direction: p.direction === LOAN.GIVEN ? LOAN.GIVEN : LOAN.RECEIVED,
     person: (p.person || '').trim(),             // quién me prestó / a quién le presté
     principal,                                    // monto que se movió
+    accountId: ACCOUNT_IDS.includes(p.accountId) ? p.accountId : null,   // cuenta donde entró / de donde salió el dinero
     totalToPay: totalToPay > 0 ? totalToPay : principal,   // incluye intereses
     date: p.date || todayStr(),                   // cuándo se movió el dinero
     dueDate: p.dueDate || null,                   // fecha límite final
@@ -265,7 +285,8 @@ export function validateTransaction(tx) {
   if (!tx.amount || tx.amount <= 0) errors.push('El monto debe ser mayor que 0.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(tx.date || '')) errors.push('Fecha inválida.');
   if (!tx.categoryId) errors.push('Selecciona una categoría.');
-  if (![TX.EXPENSE, TX.INCOME].includes(tx.type)) errors.push('Tipo inválido.');
+  if (![TX.EXPENSE, TX.INCOME, TX.TRANSFER].includes(tx.type)) errors.push('Tipo inválido.');
+  if (tx.type === TX.TRANSFER && (!tx.toAccountId || tx.toAccountId === accountOf(tx))) errors.push('Elige dos cuentas distintas.');
   return errors;
 }
 

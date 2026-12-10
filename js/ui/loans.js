@@ -2,7 +2,7 @@
 // Recibir o prestar el dinero NO es un movimiento; solo los pagos/abonos lo son (ver model.js).
 
 import * as store from '../store.js';
-import { LOAN, LOAN_CATEGORY, TX, createLoan, validateLoan, todayStr } from '../model.js';
+import { LOAN, LOAN_CATEGORY, TX, ACCOUNTS, accountOf, createLoan, validateLoan, todayStr } from '../model.js';
 import { loanStatus, loansSummary } from '../analytics.js';
 import { esc, money, moneyShort, pct, dateLabel, monthLabel, addMonths } from '../format.js';
 import {
@@ -11,8 +11,8 @@ import {
 } from './components.js';
 
 const DIRECTION = {
-  [LOAN.RECEIVED]: { badge: 'Me prestó', owes: 'Debes', pay: 'Registrar abono', who: '¿Quién te prestó?', amount: 'Monto recibido' },
-  [LOAN.GIVEN]: { badge: 'Le presté', owes: 'Te debe', pay: 'Registrar abono', who: '¿A quién le prestaste?', amount: 'Monto prestado' },
+  [LOAN.RECEIVED]: { badge: 'Me prestó', owes: 'Debes', pay: 'Registrar abono', who: '¿Quién te prestó?', amount: 'Monto recibido', account: '¿En qué cuenta lo recibiste?' },
+  [LOAN.GIVEN]: { badge: 'Le presté', owes: 'Te debe', pay: 'Registrar abono', who: '¿A quién le prestaste?', amount: 'Monto prestado', account: '¿De qué cuenta salió?' },
 };
 const PENCIL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z"/></svg>';
 const TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>';
@@ -236,6 +236,9 @@ function editSheet(item) {
         <label class="field"><span>Día de pago (opcional)</span>
           <input class="input num" type="number" name="paymentDay" min="1" max="31" step="1" inputmode="numeric" pattern="[0-9]*" value="${l.paymentDay ?? ''}" placeholder="ej. 15"></label>
       </div>
+      <label class="field"><span data-label="account">${esc(DIRECTION[direction].account)}</span>
+        <select class="input" name="accountId">${ACCOUNTS.map((a) => `<option value="${a.id}" ${a.id === accountOf(l) ? 'selected' : ''}>${a.icon} ${esc(a.name)}</option>`).join('')}</select>
+        <small class="hint">El dinero del préstamo se suma o resta en esta cuenta. Si fue en efectivo, elige Efectivo.</small></label>
       <label class="field"><span>Notas</span><textarea class="input" name="notes" placeholder="ej. sin intereses, le pago por Nequi">${esc(l.notes)}</textarea></label>
       <p class="hint" data-label="rule">${esc(ruleHint(direction))}</p>
       <p class="errors" role="alert"></p>
@@ -254,6 +257,7 @@ function editSheet(item) {
     root.querySelectorAll('[data-dir]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
     root.querySelector('[data-label="who"]').textContent = DIRECTION[direction].who;
     root.querySelector('[data-label="amount"]').textContent = DIRECTION[direction].amount;
+    root.querySelector('[data-label="account"]').textContent = DIRECTION[direction].account;
     root.querySelector('[data-label="rule"]').textContent = ruleHint(direction);
   });
   form.addEventListener('submit', async (e) => {
@@ -270,6 +274,7 @@ function editSheet(item) {
       installmentAmount: parseMoney(f.get('installmentAmount')),
       paymentDay: f.get('paymentDay') === '' ? null : Number(f.get('paymentDay')),
       notes: String(f.get('notes') || ''),
+      accountId: f.get('accountId'),
     });
     const errors = validateLoan(rec);
     const day = f.get('paymentDay');

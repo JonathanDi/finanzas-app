@@ -1,13 +1,13 @@
 // Vista Inicio: indicadores del mes (balance, presupuesto, por pagar, ahorro, deudas), alertas,
 // categorías y movimientos recientes.
 
-import { monthSummary, dailySeries, previousMonth, loanStatus, loansSummary, liquidity, usdPosition } from '../analytics.js';
+import { monthSummary, dailySeries, previousMonth, loanStatus, loansSummary, accountBalances, openingsFromSettings, usdPosition } from '../analytics.js';
 import * as store from '../store.js';
 import * as sync from '../sync.js';
 import { getTrm, effectiveRate } from '../trm.js';
 import { loadDemo, clearDemo, hasDemo } from '../demo.js';
 import { computeAlerts } from '../alerts.js';
-import { LOAN, LOAN_CATEGORY, TX } from '../model.js';
+import { LOAN, LOAN_CATEGORY, TX, ACCOUNTS } from '../model.js';
 import { esc, money, moneyShort, pct, dateLabel, usd } from '../format.js';
 import { viewHead, emptyState, meter, statusTag, catIcon, txItem, readLocal, writeLocal, confirmDialog, toast, CHEVRON } from './components.js';
 import { cumulativeChart, donutChart } from './charts.js';
@@ -163,19 +163,16 @@ function kpis(s, ctx, loanStatuses) {
   </section>`;
 }
 
-/** Balance disponible real: lo que tienes hoy en pesos (ver analytics.liquidity). */
+/** COP disponibles: lo que tienes hoy en pesos, repartido en Banco, Nequi y Efectivo (ver analytics.accountBalances). */
 function liquidTile(ctx) {
-  const total = liquidity({ transactions: ctx.transactions, usd: ctx.usd, loans: ctx.loans, openingBalance: ctx.settings.openingBalance, today: ctx.today });
-  const opening = Number(ctx.settings.openingBalance) || 0;
-  const moved = total - opening;
-  const needsBase = !(opening > 0);
-  const signed = (n) => `${n < 0 ? '−' : '+'} ${esc(moneyShort(Math.abs(n)))}`;
+  const b = accountBalances({ transactions: ctx.transactions, usd: ctx.usd, loans: ctx.loans, openings: openingsFromSettings(ctx.settings), today: ctx.today });
+  const total = b.total;
+  const accounts = ACCOUNTS.map((a) => `<li><span aria-hidden="true">${a.icon}</span> ${esc(a.name)} <strong class="${b[a.id] < 0 ? 'bad' : ''}">${b[a.id] < 0 ? '−' : ''}${esc(moneyShort(Math.abs(b[a.id])))}</strong></li>`).join('');
   return `<div class="kpi hero k-liquid">
     <div class="label">COP disponibles</div>
     <div class="value hero-value ${total >= 0 ? '' : 'bad'}">${total < 0 ? '−' : ''}${esc(money(Math.abs(total)))}</div>
-    <div class="sub">${needsBase
-    ? 'Lo que tienes hoy en pesos. <a href="#/ajustes">Define tu saldo inicial</a> para que coincida con tu banco'
-    : `Lo que tienes hoy en pesos, sin contar dólares<br>Saldo inicial <strong>${esc(moneyShort(opening))}</strong> ${signed(moved)} de movimientos`}</div>
+    <div class="sub">Lo que tienes hoy en pesos, sin contar dólares</div>
+    <ul class="acct-list" aria-label="Saldo por cuenta">${accounts}</ul>
   </div>`;
 }
 

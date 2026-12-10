@@ -2,14 +2,15 @@
 
 import * as store from '../store.js';
 import { parseQuickEntry, suggestCategory } from '../categorizer.js';
-import { TX, LOAN, LOAN_CATEGORY, createTransaction, validateTransaction, todayStr } from '../model.js';
+import { TX, LOAN, LOAN_CATEGORY, ACCOUNTS, DEFAULT_ACCOUNT, ACCOUNT_IDS, accountOf, accountName, createTransaction, validateTransaction, todayStr } from '../model.js';
 import { loanStatus } from '../analytics.js';
 import { createTemplate, templateToTransaction } from '../recurring.js';
 import { openConvert } from './usd.js';
 import { esc, number, money } from '../format.js';
-import { openSheet, closeSheet, sheetHeader, toast, confirmDialog, parseMoney, bindMoneyInput } from './components.js';
+import { openSheet, closeSheet, sheetHeader, toast, confirmDialog, parseMoney, bindMoneyInput, readLocal, writeLocal } from './components.js';
 
-const FALLBACK_CAT = { [TX.EXPENSE]: 'otros', [TX.INCOME]: 'otros-ingresos' };
+const FALLBACK_CAT = { [TX.EXPENSE]: 'otros', [TX.INCOME]: 'otros-ingresos', [TX.TRANSFER]: 'transferencia' };
+const LAST_ACCOUNT_KEY = 'finanzas.lastAccount';
 // Categoría de pago → dirección del préstamo que se puede vincular ('pago-prestamo' → recibidos).
 const LOAN_DIRECTION_BY_CAT = Object.fromEntries(Object.entries(LOAN_CATEGORY).map(([dir, cat]) => [cat, dir]));
 
@@ -38,8 +39,12 @@ function sortedCategories(data, type) {
 export function openQuickAdd({ data, tx = null, prefill = {} }) {
   const editing = !!tx;
   const init = tx || prefill;
+  const lastAccount = readLocal(LAST_ACCOUNT_KEY, DEFAULT_ACCOUNT);
   const st = {
-    type: init.type === TX.INCOME ? TX.INCOME : TX.EXPENSE,
+    type: init.type === TX.INCOME || init.type === TX.TRANSFER ? init.type : TX.EXPENSE,
+    // Cuenta del movimiento (en un traslado, la de origen): la que trae, si no la última que usaste.
+    accountId: ACCOUNT_IDS.includes(init.accountId) ? init.accountId : (editing ? accountOf(init) : (ACCOUNT_IDS.includes(lastAccount) ? lastAccount : DEFAULT_ACCOUNT)),
+    toAccountId: ACCOUNT_IDS.includes(init.toAccountId) ? init.toAccountId : null,
     categoryId: init.categoryId || null,
     manualCat: !!init.categoryId,
     manualType: editing || !!init.type,
@@ -60,7 +65,8 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
       <div class="seg type" role="group" aria-label="Tipo de movimiento">
         <button type="button" data-type="expense">Gasto</button>
         <button type="button" data-type="income">Ingreso</button>
-        ${editing ? '' : '<button type="button" data-type="transfer" title="Convertir dólares a pesos (no cuenta como ingreso ni gasto)">Divisa</button>'}
+        <button type="button" data-type="transfer" title="Pasar plata de una cuenta a otra (no cuenta como ingreso ni gasto)">Traslado</button>
+        ${editing ? '' : '<button type="button" data-type="convert" title="Convertir dólares a pesos (no cuenta como ingreso ni gasto)">Divisa</button>'}
       </div>
       ${!editing && templates.length ? `<div class="field">
         <span class="field-label" id="qa-tpl-label">Plantillas (1 toque)</span>
@@ -78,6 +84,14 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
           placeholder="ej. almuerzo 17000" value="${esc(init.description || '')}">
       </label>
       <div class="field">
+        <span class="field-label" id="qa-acct-label">Cuenta</span>
+        <div class="chips acct-chips" role="group" aria-labelledby="qa-acct-label"></div>
+      </div>
+      <div class="field" data-to-field style="display:none">
+        <span class="field-label" id="qa-to-label">Hacia</span>
+        <div class="chips to-chips" role="group" aria-labelledby="qa-to-label"></div>
+      </div>
+      <div class="field" data-cat-field>
         <span class="field-label" id="qa-cat-label">Categoría</span>
         <div class="chips cat-chips" role="group" aria-labelledby="qa-cat-label"></div>
       </div>
@@ -109,6 +123,10 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   const descEl = root.querySelector('#qa-desc');
   const dateEl = root.querySelector('#qa-date');
   const chipsEl = root.querySelector('.cat-chips');
+  const acctEl = root.querySelector('.acct-chips');
+  const toEl = root.querySelector('.to-chips');
+  const toField = root.querySelector('[data-to-field]');
+  const catField = root.querySelector('[data-cat-field]');
   const errorsEl = root.querySelector('.errors');
   const loanField = root.querySelector('[data-loan-field]');
   const loanSel = root.querySelector('#qa-loan');
@@ -119,6 +137,22 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     root.querySelector('.amount-wrap').classList.toggle('income', st.type === TX.INCOME);
     root.querySelector('.amount-wrap').classList.toggle('expense', st.type === TX.EXPENSE);
     form.dataset.type = st.type;
+    const transfer = st.type === TX.TRANSFER;
+    catField.style.display = transfer ? 'none' : '';
+    toField.style.display = transfer ? '' : 'none';
+    root.querySelector('#qa-acct-label').textContent = transfer ? 'Desde' : 'Cuenta';
+    if (transfer) { loanField.style.display = 'none'; descEl.placeholder = 'ej. Retiro cajero (opcional)'; }
+    else descEl.placeholder = 'ej. almuerzo 17000';
+    paintAccounts();
+  }
+
+  /** Cuenta (o "Desde") y, en un traslado, "Hacia": la de destino no puede ser la de origen. */
+  function paintAccounts() {
+    const chip = (a, selected, attr) => `<button type="button" class="chip" ${attr}="${a.id}" aria-pressed="${selected}"><span aria-hidden="true">${a.icon}</span>${esc(a.name)}</button>`;
+    acctEl.innerHTML = ACCOUNTS.map((a) => chip(a, a.id === st.accountId, 'data-acct')).join('');
+    if (st.type !== TX.TRANSFER) return;
+    if (!st.toAccountId || st.toAccountId === st.accountId) st.toAccountId = ACCOUNTS.find((a) => a.id !== st.accountId).id;
+    toEl.innerHTML = ACCOUNTS.filter((a) => a.id !== st.accountId).map((a) => chip(a, a.id === st.toAccountId, 'data-to')).join('');
   }
 
   function paintChips() {
@@ -155,7 +189,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   function setType(type) {
     if (type === st.type) return;
     st.type = type;
-    if (data.catMap.get(st.categoryId)?.type !== type) { st.categoryId = null; st.manualCat = false; st.suggestedId = null; }
+    if (type === TX.TRANSFER || data.catMap.get(st.categoryId)?.type !== type) { st.categoryId = null; st.manualCat = false; st.suggestedId = null; }
     paintType();
     paintChips();
   }
@@ -171,7 +205,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
       amountEl.value = '';
       st.amountAuto = false;
     }
-    if (st.manualCat) return;
+    if (st.manualCat || st.type === TX.TRANSFER) return;
     const sug = suggestCategory(parsed.description, { categories: data.categories, transactions: data.transactions });
     const cat = sug.categoryId ? data.catMap.get(sug.categoryId) : null;
     if (cat && !cat.deleted) {
@@ -185,16 +219,20 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   }
 
   function buildTx() {
-    const description = (st.amountAuto ? st.parsedDesc : descEl.value).trim();
+    const transfer = st.type === TX.TRANSFER;
+    let description = (st.amountAuto ? st.parsedDesc : descEl.value).trim();
+    if (transfer && !description) description = `${accountName(st.accountId)} → ${accountName(st.toAccountId)}`;
     return createTransaction({
       ...(tx || {}),
       type: st.type,
       amount: parseMoney(amountEl.value),
       date: dateEl.value,
-      categoryId: st.categoryId || FALLBACK_CAT[st.type],
+      accountId: st.accountId,
+      toAccountId: transfer ? st.toAccountId : null,
+      categoryId: transfer ? FALLBACK_CAT[TX.TRANSFER] : (st.categoryId || FALLBACK_CAT[st.type]),
       description,
       // El vínculo solo tiene sentido en las categorías de préstamos.
-      loanId: LOAN_DIRECTION_BY_CAT[st.categoryId] ? st.loanId : null,
+      loanId: !transfer && LOAN_DIRECTION_BY_CAT[st.categoryId] ? st.loanId : null,
     });
   }
 
@@ -218,6 +256,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     if (errors.length) { errorsEl.textContent = errors.join(' '); return; }
     errorsEl.textContent = '';
     const saved = await store.put('transactions', rec);
+    if (rec.type !== TX.TRANSFER) writeLocal(LAST_ACCOUNT_KEY, rec.accountId);
     await saveTemplateIfAsked(rec);
     const undo = editing
       ? () => store.put('transactions', tx)
@@ -236,9 +275,21 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   root.querySelector('.seg.type').addEventListener('click', (e) => {
     const b = e.target.closest('[data-type]');
     if (!b) return;
-    if (b.dataset.type === 'transfer') { closeSheet(); openConvert(data); return; }
+    if (b.dataset.type === 'convert') { closeSheet(); openConvert(data); return; }
     st.manualType = true;
     setType(b.dataset.type);
+  });
+  acctEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-acct]');
+    if (!b) return;
+    st.accountId = b.dataset.acct;
+    paintAccounts();
+  });
+  toEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-to]');
+    if (!b) return;
+    st.toAccountId = b.dataset.to;
+    paintAccounts();
   });
   chipsEl.addEventListener('click', (e) => {
     const b = e.target.closest('[data-cat]');

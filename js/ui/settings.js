@@ -2,7 +2,7 @@
 
 import * as store from '../store.js';
 import * as sync from '../sync.js';
-import { TX, createCategory, todayStr } from '../model.js';
+import { TX, ACCOUNTS, createCategory, todayStr } from '../model.js';
 import { esc, money } from '../format.js';
 import {
   viewHead, toast, confirmDialog, moneyInputHtml, bindMoneyInput, parseMoney, autoSave,
@@ -151,8 +151,8 @@ function prefsCard(s) {
   <section class="card group" aria-labelledby="prefs-title">
     <label class="set-row"><span>Ingreso mensual esperado</span>
       ${moneyInputHtml({ name: 'monthlyIncomeExpected', value: s.monthlyIncomeExpected, attrs: 'data-pref data-focus-key="pref-income"' })}</label>
-    <label class="set-row"><span>Saldo inicial en pesos <small>lo que tenías en bancos y efectivo al empezar; base de «COP disponibles»</small></span>
-      ${moneyInputHtml({ name: 'openingBalance', value: s.openingBalance, attrs: 'data-pref data-focus-key="pref-opening"' })}</label>
+    ${ACCOUNTS.map((a) => `<label class="set-row"><span>${a.icon} Saldo inicial · ${esc(a.name)} <small>lo que tenías ahí al empezar; base de «COP disponibles»</small></span>
+      ${moneyInputHtml({ name: a.opening, value: s[a.opening], attrs: `data-pref data-focus-key="pref-opening-${a.id}"` })}</label>`).join('')}
     <label class="set-row"><span>Meta de ahorro <small>% del ingreso</small></span>
       <input class="input num" type="number" inputmode="numeric" pattern="[0-9]*" min="0" max="100" step="1" name="savingsGoalPct" value="${esc(s.savingsGoalPct)}" data-pref data-focus-key="pref-goal"></label>
     <label class="set-row"><span>Avisar al llegar al <small>% de una categoría</small></span>

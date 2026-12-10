@@ -1,7 +1,7 @@
 // Piezas de UI reutilizables: hojas (dialog), confirmación, toasts, inputs de dinero, descargas.
 
 import { esc, money, number, usd, monthLabel, dateLabel, pct, MONTHS_SHORT } from '../format.js';
-import { TX } from '../model.js';
+import { TX, accountName, accountOf } from '../model.js';
 
 /* ---------- Dinero ---------- */
 
@@ -235,12 +235,14 @@ export function catIcon(cat) {
 
 /** Fila de movimiento (botón para editar). loanBadge: marca los pagos/abonos de préstamos. */
 export function txItem(tx, cat, { showDate = false, loanBadge = true } = {}) {
-  const sign = tx.type === TX.INCOME ? '+' : '−';
-  const meta = [cat?.name || 'Sin categoría', showDate ? dateLabel(tx.date) : ''].filter(Boolean).join(' · ');
+  const transfer = tx.type === TX.TRANSFER;
+  const sign = transfer ? '⇄ ' : tx.type === TX.INCOME ? '+' : '−';
+  const where = transfer ? `${accountName(accountOf(tx))} → ${accountName(tx.toAccountId)}` : accountName(accountOf(tx));
+  const meta = [transfer ? 'Traslado' : (cat?.name || 'Sin categoría'), where, showDate ? dateLabel(tx.date) : ''].filter(Boolean).join(' · ');
   return `<li><button type="button" class="tx-item" data-edit-tx="${esc(tx.id)}">
-    ${catIcon(cat)}
+    ${transfer ? catIcon({ icon: '⇄', color: '#868e96' }) : catIcon(cat)}
     <span class="tx-desc">${esc(tx.description || cat?.name || 'Movimiento')}${loanBadge && tx.loanId ? '<span class="status-tag loan">préstamo</span>' : ''}${tx.usdMoveId ? '<span class="status-tag loan">OnTop</span>' : ''}${tx.usdCents > 0 ? `<span class="status-tag loan">${esc(usd(tx.usdCents))}</span>` : ''}</span>
-    <span class="tx-amt ${tx.type === TX.INCOME ? 'income' : ''}">${sign}${esc(money(tx.amount))}</span>
+    <span class="tx-amt ${tx.type === TX.INCOME ? 'income' : transfer ? 'transfer' : ''}">${sign}${esc(money(tx.amount))}</span>
     <span class="tx-meta">${esc(meta)}</span>
   </button></li>`;
 }
@@ -264,10 +266,10 @@ const csvCell = (v) => {
 
 /** CSV separado por ';' (Excel en español) con BOM para que abra bien las tildes. */
 export function transactionsCsv(transactions, catMap) {
-  const head = ['fecha', 'tipo', 'categoria', 'descripcion', 'monto', 'prestamo_id', 'usd_recibidos'];
+  const head = ['fecha', 'tipo', 'categoria', 'descripcion', 'monto', 'cuenta', 'cuenta_destino', 'prestamo_id', 'usd_recibidos'];
   const rows = [...transactions]
     .sort((a, b) => a.date.localeCompare(b.date))
-    .map((t) => [t.date, t.type === TX.INCOME ? 'ingreso' : 'gasto', catMap.get(t.categoryId)?.name || t.categoryId, t.description, t.amount, t.loanId || '', t.usdCents > 0 ? (t.usdCents / 100).toFixed(2).replace('.', ',') : '']);
+    .map((t) => [t.date, t.type === TX.INCOME ? 'ingreso' : t.type === TX.TRANSFER ? 'traslado' : 'gasto', catMap.get(t.categoryId)?.name || t.categoryId, t.description, t.amount, accountName(accountOf(t)), t.type === TX.TRANSFER ? accountName(t.toAccountId) : '', t.loanId || '', t.usdCents > 0 ? (t.usdCents / 100).toFixed(2).replace('.', ',') : '']);
   return '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(';')).join('\r\n');
 }
 
