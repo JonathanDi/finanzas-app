@@ -15,7 +15,6 @@ export const WEEKDAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 let masked = false;
 const MASK = '••••';
 export function setPrivacy(on) { masked = Boolean(on); }
-export function isPrivacyOn() { return masked; }
 
 /** $ 1.234.567 */
 export function money(n) { if (masked) return `$ ${MASK}`; return cop.format(Math.round(n || 0)).replace(/ /g, ' '); }

@@ -196,7 +196,7 @@ export async function configure(repo, token, path = 'finanzas.json') {
  *  - pushed:  registros locales que el remoto no tenía o tenía más viejos
  *  - changed: el archivo remoto debe reescribirse
  */
-function mergeEntity(localList, remoteList, cutoffIso) {
+export function mergeEntity(localList, remoteList, cutoffIso) {
   const local = new Map(localList.map((o) => [o.id, o]));
   const remote = new Map(remoteList.filter((o) => o && o.id).map((o) => [o.id, o]));
   const ts = (o) => String(o?.updatedAt || '');

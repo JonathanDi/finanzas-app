@@ -10,11 +10,9 @@
 //   key:    solo para op 'setting' (nombre del ajuste)
 
 import {
-  STORE_NAMES, SYNCED_STORES, DEFAULT_CATEGORIES, DEFAULT_SETTINGS, SYNCED_SETTINGS, EPOCH_ISO,
+  SYNCED_STORES, DEFAULT_CATEGORIES, DEFAULT_SETTINGS, SYNCED_SETTINGS, EPOCH_ISO,
   createTransaction, createCategory, createBudget, createWishItem, createLoan, createUsdMove, nowISO,
 } from './model.js';
-
-export const STORES = STORE_NAMES;
 
 const DB_NAME = 'finanzas';
 // Historial de versiones (onupgradeneeded solo crea lo que falta: nunca borra datos existentes):
@@ -184,13 +182,6 @@ async function writeMany(store, objs, { stamp, lww }) {
 export async function bulkPut(store, objs, { fromSync = false } = {}) {
   const written = await writeMany(store, objs, { stamp: !fromSync, lww: fromSync });
   if (written) notify({ store, op: 'bulkPut', source: fromSync ? 'sync' : 'local' });
-}
-
-/** Registros modificados después de isoTime (incluye borrados). isoTime null → todos. */
-export async function changedSince(store, isoTime) {
-  const { os } = await objectStore(store);
-  if (!isoTime) return reqP(os.getAll());
-  return reqP(os.index('updatedAt').getAll(IDBKeyRange.lowerBound(isoTime, true)));
 }
 
 // ───────────────────────── Ajustes (store 'meta') ─────────────────────────

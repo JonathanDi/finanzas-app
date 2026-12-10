@@ -222,7 +222,6 @@ export function emptyState(icon, text, extra = '') {
   return `<div class="empty"><span class="big" aria-hidden="true">${icon}</span><p>${esc(text)}</p>${extra}</div>`;
 }
 
-export const STATUS_LABEL = { ok: 'En rango', warn: 'Cerca del límite', over: 'Excedido', unbudgeted: 'Sin presupuesto' };
 
 /** Barra de progreso; ratio puede superar 1 (se recorta visualmente). */
 export function meter(ratio, cls = 'ok', label = '') {

@@ -10,11 +10,12 @@ import {
   monthSummary, dailySeries, monthlyTrend, categoryMonthlyMatrix, weekdayPattern,
   averageMonthlyNet, wishlistPlan, previousMonth, spendingByCategory, loanStatus, loansSummary,
   wishPlan, wishPlansSummary, usdAccount, usdFeesMonthly, liquidity, usdPosition, healthMetrics,
+  accountBalances, openingsFromSettings,
 } from '../js/analytics.js';
-import { usd, usdPlain } from '../js/format.js';
-import { mergeSettings } from '../js/sync.js';
+import { usd, usdPlain, addMonths, monthRange, daysInMonth, parseDate, dateLabel } from '../js/format.js';
+import { mergeSettings, mergeEntity } from '../js/sync.js';
 import { computeAlerts } from '../js/alerts.js';
-import { dueRecurring, applyRecurring, recurringId } from '../js/recurring.js';
+import { dueRecurring, applyRecurring, recurringId, createTemplate, templateToTransaction } from '../js/recurring.js';
 import { parseQuickEntry, suggestCategory, normalize } from '../js/categorizer.js';
 import * as fx from './fixtures.js';
 
@@ -815,6 +816,89 @@ test('healthMetrics: ahorro, meses de supervivencia y categoría que más subió
   assertEqual(h.runwayMonths, 12);
   assertEqual(h.topChange.categoryId, 'mercado', 'mercado +100 % (ropa solo +30 %)');
   assertEqual(healthMetrics({ transactions: [], categories: [], month: '2026-11', liquid: 0 }).topChange, null);
+});
+
+// ---------- saldos por cuenta, fusión de sync, fechas y plantillas ----------
+
+test('accountBalances: cuentas, traslados, borrados, futuro, USD y préstamos', () => {
+  const tx = [
+    createTransaction({ id: 'i', type: 'income', amount: 500000, date: '2026-11-01' }),
+    createTransaction({ id: 'e', type: 'expense', amount: 30000, accountId: 'nequi', date: '2026-11-02' }),
+    createTransaction({ id: 't', type: 'transfer', amount: 200000, accountId: 'bank', toAccountId: 'cash', date: '2026-11-03' }),
+    createTransaction({ id: 'd', type: 'expense', amount: 99999, deleted: true, date: '2026-11-04' }),
+    createTransaction({ id: 'f', type: 'expense', amount: 50000, date: '2026-12-01' }),
+  ];
+  const usdMoves = [
+    createUsdMove({ id: 'o1', kind: 'out', cents: 10000, cop: 300000, date: '2026-11-05' }),
+    createUsdMove({ id: 'o2', kind: 'out', cents: 5000, cop: 80000, expenseCategoryId: 'mercado', date: '2026-11-05' }),
+  ];
+  const loans = [
+    createLoan({ id: 'l1', direction: 'received', person: 'A', principal: 150000, accountId: 'nequi', date: '2026-11-06' }),
+    createLoan({ id: 'l2', direction: 'given', person: 'B', principal: 50000, accountId: 'cash', date: '2026-11-07' }),
+  ];
+  const openings = openingsFromSettings({ openingBalance: '100000', openingNequi: 20000 });
+  assertDeep(openings, { bank: 100000, nequi: 20000, cash: 0 });
+  assertDeep(accountBalances({ transactions: tx, usd: usdMoves, loans, openings, today: '2026-11-30' }),
+    { bank: 700000, nequi: 140000, cash: 150000, total: 990000 });
+});
+
+test('mergeEntity: LWW, tombstones viejos fuera y conteos', () => {
+  const T = (d) => `2026-${d}T00:00:00.000Z`;
+  const local = [
+    { id: 'a', v: 'L', updatedAt: T('11-10') },
+    { id: 'b', v: 'L', updatedAt: T('11-05') },
+    { id: 'c', deleted: true, updatedAt: T('10-01') },
+    { id: 'd', v: 'L', updatedAt: T('11-12') },
+  ];
+  const remote = [
+    { id: 'a', v: 'R', updatedAt: T('11-08') },
+    { id: 'b', v: 'R', updatedAt: T('11-06') },
+    { id: 'e', v: 'R', updatedAt: T('11-07') },
+    { id: 'f', deleted: true, updatedAt: T('10-15') },
+  ];
+  const r = mergeEntity(local, remote, T('11-01'));
+  assertDeep(r.merged.map((o) => `${o.id}${o.v}`), ['aL', 'bR', 'dL', 'eR']);
+  assertDeep(r.toApply.map((o) => o.id), ['b', 'e', 'f']);
+  assertEqual(r.pushed, 2);
+  assertEqual(r.changed, true);
+});
+
+test('mergeEntity: listas idénticas no cambian nada', () => {
+  const x = [{ id: 'x', updatedAt: '2026-11-01T00:00:00.000Z' }];
+  const r = mergeEntity(x, [{ ...x[0] }], '2026-10-01T00:00:00.000Z');
+  assertEqual(r.changed, false);
+  assertEqual(r.pushed, 0);
+  assertEqual(r.toApply.length, 0);
+});
+
+test('fechas: addMonths, monthRange, daysInMonth, parseDate, dateLabel', () => {
+  assertEqual(addMonths('2026-12', 1), '2027-01');
+  assertEqual(addMonths('2026-01', -1), '2025-12');
+  assertEqual(addMonths('2026-11', -13), '2025-10');
+  assertDeep(monthRange('2027-01', 3), ['2026-11', '2026-12', '2027-01']);
+  assertEqual(daysInMonth('2028-02'), 29);
+  assertEqual(daysInMonth('2026-02'), 28);
+  assertEqual(daysInMonth('2100-02'), 28);
+  assertEqual(daysInMonth('2026-12'), 31);
+  const d = parseDate('2026-11-22');
+  assertEqual(d.getDate(), 22);
+  assertEqual(d.getMonth(), 10);
+  assertEqual(dateLabel('2026-11-22'), 'dom 22 nov');
+});
+
+test('createTemplate normaliza y templateToTransaction arma el movimiento', () => {
+  const t = createTemplate({ id: 't1', description: ' Arriendo ', amount: -1500000.4, day: 45, accountId: 'nequi', recurring: 1 });
+  assertDeep([t.name, t.type, t.amount, t.day, t.accountId, t.recurring, t.quick, t.categoryId],
+    ['Arriendo', 'expense', 1500000, 31, 'nequi', true, false, null]);
+  const t2 = createTemplate({ name: 'Netflix', amount: 45000, day: 0, accountId: 'xx', type: 'income' });
+  assertDeep([t2.day, t2.accountId, t2.type, t2.description], [1, null, 'income', '']);
+  const tx = templateToTransaction(t, { id: 'rec:t1:2026-02', date: '2026-02-28' });
+  assertDeep([tx.id, tx.type, tx.amount, tx.date, tx.categoryId, tx.description, tx.accountId],
+    ['rec:t1:2026-02', 'expense', 1500000, '2026-02-28', 'otros', 'Arriendo', 'nequi']);
+  assertEqual(templateToTransaction(t2, { id: 'q', date: '2026-11-01' }).description, 'Netflix');
+  const rec = { ...t, startMonth: '2026-01' };
+  assertEqual(dueRecurring([rec], '2026-02-27').length, 0);
+  assertEqual(dueRecurring([rec], '2026-02-28')[0].date, '2026-02-28');
 });
 
 run();
