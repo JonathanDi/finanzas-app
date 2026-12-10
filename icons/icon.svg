@@ -1,8 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#1f5fae"/>
-  <rect x="112" y="300" width="56" height="100" rx="12" fill="#cde2fb"/>
-  <rect x="200" y="236" width="56" height="164" rx="12" fill="#86b6ef"/>
-  <rect x="288" y="172" width="56" height="228" rx="12" fill="#ffffff"/>
-  <path d="M112 236 L228 150 L300 196 L404 112" fill="none" stroke="#ffffff" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="404" cy="112" r="22" fill="#ffffff"/>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f7de1"/>
+      <stop offset="1" stop-color="#173f86"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="173" fill="#ffffff" fill-opacity=".12" stroke="#ffffff" stroke-opacity=".27" stroke-width="6"/>
+  <g fill="none" stroke="#ffffff" stroke-width="32" stroke-linecap="round">
+    <path d="M299.3 179A50 50 0 1 0 256 254A50 50 0 1 1 212.7 329"/>
+    <path d="M256 132V156M256 352V376"/>
+  </g>
 </svg>
