@@ -6,6 +6,7 @@ import { todayStr, monthKey } from './model.js';
 import { addMonths, setPrivacy } from './format.js';
 import { destroyCharts } from './ui/charts.js';
 import { openQuickAdd } from './ui/quickadd.js';
+import { openMailInbox, pendingMail } from './ui/mailinbox.js';
 import { toast, monthNav, readLocal, writeLocal, flushPendingSaves } from './ui/components.js';
 import { applyRecurring } from './recurring.js';
 import { openStorageSheet, backupIsStale, lastExportAt } from './ui/storage.js';
@@ -91,7 +92,23 @@ async function loadData() {
     usd: usdMoves,
     settings: cfg,
   };
+  state.data.mailPending = await pendingMail(state.data);
   applyTheme(cfg.theme);
+}
+
+// Pagos de Bancolombia por confirmar: al entrar (y cuando un sync trae nuevos) se ofrecen una vez por sesión,
+// sin interrumpir otra hoja abierta ni un campo que se esté editando. El aviso de Inicio queda para reabrirlos.
+const offeredMail = new Set();
+function offerPendingMail() {
+  const pending = state.data?.mailPending || [];
+  if (!pending.some((t) => !offeredMail.has(t.id))) return;
+  if (document.querySelector('dialog[open]') || isEditingView()) return;
+  pending.forEach((t) => offeredMail.add(t.id));
+  openMailInbox({ data: state.data, drafts: pending });
+}
+function reviewMail() {
+  const drafts = state.data?.mailPending || [];
+  if (drafts.length) openMailInbox({ data: state.data, drafts });
 }
 
 function quickAdd(opts = {}) {
@@ -110,6 +127,7 @@ function context(params) {
     isDesktop: desktopMq.matches,
     setMonth,
     quickAdd,
+    reviewMail,
     refresh: render,
   };
 }
@@ -253,9 +271,7 @@ function syncLabel(s) {
 
 function bindSyncStatus() {
   const btn = document.getElementById('sync-status');
-  sync.onMailImported((n) => toast(n === 1 ? '1 gasto nuevo desde Bancolombia' : `${n} gastos nuevos desde Bancolombia`, {
-    actionLabel: 'Ver', onAction: () => { location.hash = '#/movimientos'; },
-  }));
+  sync.onMailInbox(async () => { await loadData(); offerPendingMail(); });
   sync.onStatus((s) => {
     const [label, short] = syncLabel(s);
     // Sin red no es un error: el listener 'online' reintenta solo (ver sync.js).
@@ -399,6 +415,7 @@ async function start() {
   }
   render();
 
+  offerPendingMail();
   if (await sync.isConfigured()) sync.startAutoSync();
   registerServiceWorker();
 }

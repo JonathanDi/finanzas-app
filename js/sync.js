@@ -14,7 +14,7 @@
 
 import * as store from './store.js';
 import { SYNCED_STORES, SYNCED_SETTINGS, EPOCH_ISO, nowISO } from './model.js';
-import { inboxPathFor, inboxToTransactions, mailTxId } from './bancolombia.js';
+import { inboxPathFor } from './bancolombia.js';
 
 const API = 'https://api.github.com';
 const TIMEOUT_MS = 15000;
@@ -295,20 +295,13 @@ async function runSync() {
       }
     }
 
-    // Gastos que llegaron por correo (buzón escrito por el workflow). Va DESPUÉS de traer lo remoto para no pisar
-    // un gasto ya importado y editado en otro dispositivo; si crea algo, se envía en otro ciclo.
-    const imported = await importMailInbox(s.syncRepo, s.syncToken, path);
-    if (imported) {
-      totals.pulled += imported;
-      for (let attempt = 1; ; attempt++) {
-        try {
-          await syncCycle(s.syncRepo, s.syncToken, path, totals);
-          break;
-        } catch (err) {
-          if (!(err instanceof ConflictError) || attempt >= MAX_ATTEMPTS) throw err;
-        }
-      }
-      for (const fn of mailListeners) fn(imported);
+    // Pagos detectados en los correos de Bancolombia (buzón escrito por el workflow). Se guarda en este dispositivo;
+    // la app los muestra para que los confirmes. Va después de traer lo remoto, así ya sabe qué confirmaste en otro.
+    const inbox = await fetchMailInbox(s.syncRepo, s.syncToken, path);
+    if (inbox) {
+      const stored = await store.getSetting('mailInbox', null);
+      if (stored?.updatedAt !== inbox.updatedAt) await store.setSetting('mailInbox', inbox);
+      for (const fn of mailListeners) fn(inbox);
     }
 
     const at = nowISO();
@@ -324,45 +317,29 @@ async function runSync() {
   }
 }
 
-/** Avisa (n) cuando un sync crea gastos nuevos desde el buzón de correo. Devuelve la función para dejar de escuchar. */
-export function onMailImported(fn) {
+/** Avisa (inbox) cada vez que un sync trae el buzón de Bancolombia. Devuelve la función para dejar de escuchar. */
+export function onMailInbox(fn) {
   mailListeners.add(fn);
   return () => mailListeners.delete(fn);
 }
 const mailListeners = new Set();
 
 /**
- * Lee el buzón de Bancolombia (si existe) y guarda los gastos que aún no están. Es un extra: cualquier problema
- * con ese archivo (no existe, JSON dañado, formato raro) se ignora sin afectar la sincronización de los datos.
- * @returns {Promise<number>} gastos creados
+ * Lee el buzón de Bancolombia (si existe). Es un extra: cualquier problema con ese archivo (no existe, JSON dañado,
+ * formato raro) se ignora sin afectar la sincronización de los datos.
+ * @returns {Promise<object|null>}
  */
-async function importMailInbox(repo, token, dataPath) {
-  let inbox;
+async function fetchMailInbox(repo, token, dataPath) {
   try {
     const { data } = await gh(contentsPath(repo, inboxPathFor(dataPath)), token, { allow404: true });
-    if (!data || Array.isArray(data) || data.type !== 'file') return 0;
+    if (!data || Array.isArray(data) || data.type !== 'file') return null;
     let b64 = data.content;
     if (!b64 && data.size > 0) b64 = (await gh(`/repos/${repo}/git/blobs/${data.sha}`, token)).data.content;
-    inbox = JSON.parse(base64ToText(b64 || '') || '{}');
-  } catch (err) {
-    if (err instanceof ConflictError) throw err;
-    return 0;
+    const inbox = JSON.parse(base64ToText(b64 || '') || '{}');
+    return inbox && inbox.app === 'finanzas-inbox' && Array.isArray(inbox.items) ? inbox : null;
+  } catch {
+    return null;
   }
-  if (!inbox || inbox.app !== 'finanzas-inbox' || !Array.isArray(inbox.items) || !inbox.items.length) return 0;
-
-  const existingIds = new Set();
-  for (const it of inbox.items) {
-    const id = it?.id && mailTxId(it.id);
-    if (id && await store.get('transactions', id)) existingIds.add(id);   // get() incluye borrados
-  }
-  const { txs } = inboxToTransactions(inbox, {
-    existingIds,
-    categories: await store.getAll('categories'),
-    transactions: await store.getAll('transactions'),
-  });
-  if (!txs.length) return 0;
-  await store.bulkPut('transactions', txs);
-  return txs.length;
 }
 
 /** Un ciclo GET → fusión → aplicar local → PUT. Actualiza totals (pulled se acumula entre reintentos). */

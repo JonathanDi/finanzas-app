@@ -4,16 +4,19 @@
 // Formatos reconocidos (la frase útil empieza en "Bancolombia:"):
 //   QR       "…pagaste $16,200.00 por codigo QR desde tu cuenta *1234 a la llave 0011223344 el 11/12/2026 a las 20:56."
 //   Tarjeta  "…Compraste $271.215,00 en EXITO WOW VILLAMAYOR con tu T.Deb *5678, el 06/12/2026 a las 18:06."
-// Todo lo demás (transferencias, retiros, abonos recibidos…) devuelve {ok:false, reason:'unrecognized'}: nunca se
-// inventa un movimiento a partir de un texto que no se entiende.
+//   Transf.  "…Transferiste $50,000.00 desde tu cuenta *1234 a la cuenta *9876543210 el 11/12/26 a las 20:56."
+// Los avisos que no son movimientos (p. ej. inscripción de una cuenta de un tercero) devuelven reason 'ignored'.
+// Todo lo demás (retiros, abonos recibidos…) devuelve {ok:false, reason:'unrecognized'}: nunca se inventa un
+// movimiento a partir de un texto que no se entiende.
 
-import { TX, createTransaction } from './model.js';
+import { TX, createTransaction, accountName, ACCOUNT_IDS } from './model.js';
 import { normalize, suggestCategory } from './categorizer.js';
 
 export const SENDER_DOMAIN = 'notificacionesbancolombia.com';
 export const MAIL_TAG = 'bancolombia';
 export const mailTxId = (messageId) => `mail:${messageId}`;
 const SUGGEST_TRUST = 0.5;
+export const TRANSFER_CATEGORY = 'transferencia';   // la misma que usa "Nuevo movimiento → Traslado"
 
 /**
  * Monto de un correo de Bancolombia → pesos enteros. Acepta "16,200.00" (coma de miles), "271.215,00" (punto de
@@ -45,16 +48,18 @@ const isoDate = (d, m, y) => {
 
 const titleCase = (s) => s.toLowerCase().replace(/(^|[\s\-/.])(\p{L})/gu, (_, sep, ch) => sep + ch.toUpperCase());
 
-const WHEN = String.raw`(\d{1,2})\/(\d{1,2})\/(\d{4})\s+a\s+las\s+(\d{1,2}):(\d{2})`;
+const WHEN = String.raw`(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})\s+a\s+las\s+(\d{1,2}):(\d{2})`;
 const QR_RE = new RegExp(String.raw`pagaste\s+\$\s*([\d.,]+)\s+por\s+c[oó]digo\s+QR\s+desde\s+tu\s+cuenta\s+\*(\d+)\s+a\s+la\s+llave\s+(\S+?)\s+el\s+${WHEN}`, 'i');
+const TRANSFER_RE = new RegExp(String.raw`transferiste\s+\$\s*([\d.,]+)\s+desde\s+tu\s+cuenta\s+\*(\d+)\s+a\s+la\s+cuenta\s+\*(\d+)\s+el\s+${WHEN}`, 'i');
+const IGNORED_RE = /cuenta\s+de\s+un\s+tercero/i;   // aviso de seguridad: no es un movimiento
 const CARD_RE = new RegExp(String.raw`compraste\s+\$\s*([\d.,]+)\s+en\s+(.+?)\s+con\s+tu\s+T\.\s*(Deb|Cred)\s+\*(\d+)\s*,?\s+el\s+${WHEN}`, 'i');
 
 /**
  * Extrae el movimiento de un correo de Bancolombia (texto plano del cuerpo; el HTML ya convertido a texto).
  * @param {string} text
- * @returns {{ok:true, kind:'qr'|'card', instrument:'account'|'debit'|'credit', amount:number, date:string, time:string,
- *   accountMask:string, merchant:string|null, llave:string|null, description:string}
- *   | {ok:false, reason:'unrecognized'|'bad-amount'|'bad-date'}}
+ * @returns {{ok:true, kind:'qr'|'card'|'transfer', instrument:'account'|'debit'|'credit', amount:number, date:string,
+ *   time:string, accountMask:string, destMask:string|null, merchant:string|null, llave:string|null, description:string}
+ *   | {ok:false, reason:'unrecognized'|'ignored'|'bad-amount'|'bad-date'}}
  */
 export function parseBancolombiaEmail(text) {
   const flat = String(text ?? '').replace(/\s+/g, ' ');   // \s ya cubre espacios duros y saltos de línea
@@ -68,6 +73,12 @@ export function parseBancolombiaEmail(text) {
     return finish({ kind: 'qr', instrument: 'account', rawAmount, mask, merchant: null, llave, d, mo, y, hh, mm,
       description: `QR a llave ${llave}` });
   }
+  const t = TRANSFER_RE.exec(body);
+  if (t) {
+    const [, rawAmount, mask, destMask, d, mo, y, hh, mm] = t;
+    return finish({ kind: 'transfer', instrument: 'account', rawAmount, mask, destMask, merchant: null, llave: null, d, mo, y, hh, mm,
+      description: `Transferencia a cuenta *${destMask}` });
+  }
   const c = CARD_RE.exec(body);
   if (c) {
     const [, rawAmount, merchantRaw, type, mask, d, mo, y, hh, mm] = c;
@@ -75,48 +86,68 @@ export function parseBancolombiaEmail(text) {
     return finish({ kind: 'card', instrument: /^cred/i.test(type) ? 'credit' : 'debit', rawAmount, mask, merchant,
       llave: null, d, mo, y, hh, mm, description: merchant });
   }
-  return { ok: false, reason: 'unrecognized' };
+  return { ok: false, reason: IGNORED_RE.test(body) ? 'ignored' : 'unrecognized' };
 }
 
-function finish({ kind, instrument, rawAmount, mask, merchant, llave, d, mo, y, hh, mm, description }) {
+function finish({ kind, instrument, rawAmount, mask, destMask = null, merchant, llave, d, mo, y, hh, mm, description }) {
   const amount = parseCopAmount(rawAmount);
   if (!amount) return { ok: false, reason: 'bad-amount' };
-  const date = isoDate(d, mo, y);
+  const date = isoDate(d, mo, y.length === 2 ? `20${y}` : y);
   if (!date || +hh > 23 || +mm > 59) return { ok: false, reason: 'bad-date' };
   return { ok: true, kind, instrument, amount, date, time: `${String(hh).padStart(2, '0')}:${mm}`,
-    accountMask: mask, merchant, llave, description };
+    accountMask: mask, destMask, merchant, llave, description };
 }
 
 /** Etiqueta con la que se recuerda a quién se pagó (llave o comercio), para repetir la categoría la próxima vez. */
 export function counterpartyTag(parsed) {
   if (parsed.llave) return `llave:${parsed.llave}`;
+  if (parsed.destMask) return `cuenta:${parsed.destMask}`;
   const key = normalize(parsed.merchant || '').replace(/ /g, '-');
   return key ? `comercio:${key}` : null;
 }
 
 /**
- * Movimiento listo para guardar a partir de un correo reconocido. Idempotente: el id sale del mensaje de Gmail,
- * así reimportar el mismo correo (o borrarlo a mano) no genera otro. La descripción es la del correo; el usuario
- * la edita después. Categoría: la del último movimiento con la misma llave/comercio; si no, keywords; si no, "otros".
+ * Borrador de movimiento a partir de un correo reconocido (la app lo muestra para que lo confirmes). El id sale del
+ * mensaje de Gmail: confirmar o descartar dos veces el mismo correo no genera otro movimiento. La descripción es la
+ * del correo y la editas al confirmar. Categoría: la del último movimiento con la misma llave/comercio/cuenta; si no,
+ * keywords del comercio; si no, "otros". Una transferencia a una cuenta tuya (`accountMap`: últimos dígitos →
+ * cuenta, p. ej. {'1234': 'nequi'}) es un traslado entre tus cuentas, no un gasto.
  * @param {ReturnType<typeof parseBancolombiaEmail>} parsed
- * @param {{messageId:string, categories?:object[], transactions?:object[]}} ctx
+ * @param {{messageId:string, categories?:object[], transactions?:object[], accountMap?:Record<string,string>}} ctx
  * @returns {{ok:true, tx:object} | {ok:false, reason:string}}
  */
-export function emailToTransaction(parsed, { messageId, categories = [], transactions = [] } = {}) {
+export function emailToTransaction(parsed, { messageId, categories = [], transactions = [], accountMap = {} } = {}) {
   if (!parsed?.ok) return { ok: false, reason: parsed?.reason || 'unrecognized' };
   if (!messageId) return { ok: false, reason: 'no-message-id' };
-  // Una compra con tarjeta de crédito no sale del banco: es deuda, y la app aún no la modela. No se registra sola.
+  // Una compra con tarjeta de crédito no sale del banco: es deuda, y la app aún no la modela.
   if (parsed.instrument === 'credit') return { ok: false, reason: 'credit-card' };
+
+  const own = parsed.destMask
+    ? Object.entries(accountMap || {}).find(([tail, id]) => tail && parsed.destMask.endsWith(String(tail)) && ACCOUNT_IDS.includes(id) && id !== 'bank')
+    : null;
+  if (own) {
+    return { ok: true, tx: createTransaction({
+      id: mailTxId(messageId),
+      type: TX.TRANSFER,
+      amount: parsed.amount,
+      date: parsed.date,
+      accountId: 'bank',
+      toAccountId: own[1],
+      categoryId: TRANSFER_CATEGORY,
+      description: `Traslado a ${accountName(own[1])}`,
+      tags: [MAIL_TAG],
+    }) };
+  }
 
   const tag = counterpartyTag(parsed);
   const prev = tag && transactions
     .filter((t) => !t.deleted && t.type === TX.EXPENSE && (t.tags || []).includes(tag))
     .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.createdAt).localeCompare(String(a.createdAt)))[0];
   let categoryId = prev?.categoryId || null;
-  if (!categoryId && !parsed.llave) {
-    // Las llaves son números: normalize() los descarta, así que solo se sugiere por texto para comercios.
-    const s = suggestCategory(parsed.description, { categories, transactions, type: TX.EXPENSE });
-    if (s.categoryId && s.confidence >= SUGGEST_TRUST) categoryId = s.categoryId;
+  if (!categoryId && parsed.merchant) {
+    // Llaves y cuentas son números: normalize() los descarta, así que solo se sugiere por texto para comercios.
+    const sg = suggestCategory(parsed.description, { categories, transactions, type: TX.EXPENSE });
+    if (sg.categoryId && sg.confidence >= SUGGEST_TRUST) categoryId = sg.categoryId;
   }
   const tx = createTransaction({
     id: mailTxId(messageId),
@@ -139,15 +170,16 @@ export function isBancolombiaSender(from) {
   return host === SENDER_DOMAIN || host.endsWith(`.${SENDER_DOMAIN}`);
 }
 
-// ───────────────────────── Buzón (bancolombia-inbox.json) ─────────────────────────
+// ───────────────────────── Buzón (bancolombia-pending.json) ─────────────────────────
 // Un workflow de GitHub Actions en el repositorio privado lee Gmail cada cierto tiempo, pasa cada correo por
 // parseBancolombiaEmail y deja aquí SOLO los campos extraídos (nunca el cuerpo del correo). La app lo lee al
-// sincronizar y crea los gastos con emailToTransaction. Forma del archivo:
+// sincronizar, la guarda en el dispositivo y la bandeja ofrece cada pago para confirmarlo. Forma del archivo:
 //   {app:'finanzas-inbox', version:1, updatedAt, items:[{id, receivedAt, kind, instrument, amount, date, time,
 //    accountMask, merchant, llave, description}], unrecognized:[{id, receivedAt, reason}]}
 // `id` = identificador estable del mensaje en Gmail (X-GM-MSGID).
 
-export const INBOX_FILE = 'bancolombia-inbox.json';
+export const INBOX_FILE = 'bancolombia-pending.json';
+const QUIET_REASONS = new Set(['ignored', 'credit-card', 'manual']);
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Ruta del buzón: junto al archivo de datos (misma carpeta que `syncPath`). */
@@ -158,35 +190,40 @@ export function inboxPathFor(syncPath = 'finanzas.json') {
 
 /** Entrada del buzón para un correo ya parseado y reconocido. */
 export function inboxItem(parsed, { messageId, receivedAt }) {
-  const { kind, instrument, amount, date, time, accountMask, merchant, llave, description } = parsed;
-  return { id: String(messageId), receivedAt, kind, instrument, amount, date, time, accountMask, merchant, llave, description };
+  const { kind, instrument, amount, date, time, accountMask, destMask = null, merchant, llave, description } = parsed;
+  return { id: String(messageId), receivedAt, kind, instrument, amount, date, time, accountMask, destMask, merchant, llave, description };
 }
 
 /**
- * Gastos nuevos a partir del buzón. Salta lo que ya existe (aunque esté borrado: borrar un movimiento importado
- * no lo regenera), lo que no valida y las compras con tarjeta de crédito. Los movimientos de la misma tanda
- * cuentan como historial para categorizar los siguientes.
- * @param {object} inbox contenido de bancolombia-inbox.json
- * @param {{existingIds?:Set<string>, categories?:object[], transactions?:object[]}} ctx
- * @returns {{txs:object[], skipped:number}}
+ * Pendientes por confirmar a partir del buzón: borradores de movimiento (sin guardar). Salta lo que ya existe (aunque
+ * esté borrado: descartar un pendiente no lo hace volver), lo que no valida, las compras con tarjeta de crédito y lo
+ * que ya registraste a mano: un movimiento tuyo (no importado) con el mismo tipo, monto y fecha cuenta como ese pago
+ * (cada uno de los tuyos tapa un solo correo). Los de la misma tanda cuentan como historial para categorizar.
+ * @param {object} inbox contenido de bancolombia-pending.json
+ * @param {{existingIds?:Set<string>, categories?:object[], transactions?:object[], accountMap?:object}} ctx
+ * @returns {{txs:object[], skipped:number, matched:number}}
  */
-export function inboxToTransactions(inbox, { existingIds = new Set(), categories = [], transactions = [] } = {}) {
+export function inboxToTransactions(inbox, { existingIds = new Set(), categories = [], transactions = [], accountMap = {} } = {}) {
   const items = Array.isArray(inbox?.items) ? inbox.items : [];
   const history = [...transactions];
+  const manual = transactions.filter((t) => !t.deleted && !String(t.id).startsWith('mail:'));
   const txs = [];
   let skipped = 0;
+  let matched = 0;
   const ordered = [...items].sort((a, b) => String(a?.date).localeCompare(String(b?.date)) || String(a?.time).localeCompare(String(b?.time)));
   for (const it of ordered) {
     const valid = it && typeof it === 'object' && it.id && Number.isInteger(it.amount) && it.amount > 0
       && DATE_RE.test(String(it.date)) && typeof it.description === 'string' && it.description.trim();
     if (!valid || existingIds.has(mailTxId(it.id))) { skipped++; continue; }
-    const r = emailToTransaction({ ok: true, ...it }, { messageId: it.id, categories, transactions: history });
+    const r = emailToTransaction({ ok: true, ...it }, { messageId: it.id, categories, transactions: history, accountMap });
     if (!r.ok) { skipped++; continue; }
+    const at = manual.findIndex((t) => t.type === r.tx.type && t.amount === r.tx.amount && t.date === r.tx.date);
+    if (at >= 0) { manual.splice(at, 1); matched++; continue; }
     txs.push(r.tx);
     history.push(r.tx);
     existingIds.add(r.tx.id);
   }
-  return { txs, skipped };
+  return { txs, skipped, matched };
 }
 
 // ───────────────────────── Lectura del buzón de Gmail (lógica pura del workflow) ─────────────────────────
@@ -220,7 +257,8 @@ export function classifyMail({ id, from, authResults, text, receivedAt }) {
 }
 
 /**
- * Suma lo recién leído al buzón anterior. Deduplica por id y poda lo más viejo de `keepDays` (el buzón solo
+ * Suma lo recién leído al buzón anterior. `addedUnrecognized` cuenta solo lo que merece una alarma (no los avisos
+ * ignorados, las tarjetas de crédito ni lo ya registrado a mano). Deduplica por id y poda lo más viejo de `keepDays` (el buzón solo
  * necesita cubrir la ventana de lectura; los movimientos ya creados quedan en la app).
  * @returns {{inbox:object, added:number, addedUnrecognized:number, changed:boolean}}
  */
@@ -228,7 +266,9 @@ export function mergeInbox(prev, { items = [], unrecognized = [] }, nowIso, keep
   const cutoff = new Date(new Date(nowIso).getTime() - keepDays * 86400000).toISOString();
   const keep = (list) => (Array.isArray(list) ? list : []).filter((x) => x && x.id && String(x.receivedAt) >= cutoff);
   const oldItems = keep(prev?.items);
-  const oldUnr = keep(prev?.unrecognized);
+  // Un correo que antes no se entendía y ahora sí (el parser mejoró) sale de "no reconocidos" y entra como ítem.
+  const nowItems = new Set(items.map((x) => String(x.id)));
+  const oldUnr = keep(prev?.unrecognized).filter((u) => u.reason === 'manual' || !nowItems.has(String(u.id)));
   const seen = new Set([...oldItems, ...oldUnr].map((x) => String(x.id)));
   const newItems = [];
   const newUnr = [];
@@ -238,10 +278,11 @@ export function mergeInbox(prev, { items = [], unrecognized = [] }, nowIso, keep
   const nextUnr = [...oldUnr, ...newUnr].sort((a, b) => String(a.receivedAt).localeCompare(String(b.receivedAt)));
   const pruned = oldItems.length !== (prev?.items?.length || 0) || oldUnr.length !== (prev?.unrecognized?.length || 0);
   const changed = Boolean(newItems.length || newUnr.length || pruned || !prev);
+  const alarming = newUnr.filter((u) => !QUIET_REASONS.has(u.reason));
   return {
     inbox: { app: 'finanzas-inbox', version: 1, updatedAt: changed ? nowIso : (prev?.updatedAt || nowIso), items: nextItems, unrecognized: nextUnr },
     added: newItems.length,
-    addedUnrecognized: newUnr.length,
+    addedUnrecognized: alarming.length,
     changed,
   };
 }

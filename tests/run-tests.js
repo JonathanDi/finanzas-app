@@ -1007,11 +1007,11 @@ test('isBancolombiaSender y counterpartyTag', () => {
 });
 
 test('buzón: ruta junto al archivo de datos e ítems sin el cuerpo del correo', () => {
-  assertEqual(inboxPathFor('finanzas.json'), 'bancolombia-inbox.json');
-  assertEqual(inboxPathFor(), 'bancolombia-inbox.json');
-  assertEqual(inboxPathFor('datos/finanzas.json'), 'datos/bancolombia-inbox.json');
+  assertEqual(inboxPathFor('finanzas.json'), 'bancolombia-pending.json');
+  assertEqual(inboxPathFor(), 'bancolombia-pending.json');
+  assertEqual(inboxPathFor('datos/finanzas.json'), 'datos/bancolombia-pending.json');
   const it = inboxItem(parseBancolombiaEmail(MAIL_CARD), { messageId: 1850123, receivedAt: '2026-12-06T23:06:10Z' });
-  assertDeep(Object.keys(it).sort(), ['accountMask', 'amount', 'date', 'description', 'id', 'instrument', 'kind', 'llave', 'merchant', 'receivedAt', 'time']);
+  assertDeep(Object.keys(it).sort(), ['accountMask', 'amount', 'date', 'description', 'destMask', 'id', 'instrument', 'kind', 'llave', 'merchant', 'receivedAt', 'time']);
   assertEqual(it.id, '1850123');
 });
 
@@ -1028,8 +1028,8 @@ test('inboxToTransactions: crea lo nuevo, salta lo existente, lo borrado, lo inv
   // Reimportar: lo que ya existe (incluso borrado por el usuario) no se vuelve a crear.
   const again = inboxToTransactions(inbox, { categories: fx.categories, existingIds: new Set(['mail:a1', 'mail:a2']) });
   assertEqual(again.txs.length, 0);
-  assertDeep(inboxToTransactions({}, {}), { txs: [], skipped: 0 });
-  assertDeep(inboxToTransactions({ items: 'no' }, {}), { txs: [], skipped: 0 });
+  assertDeep(inboxToTransactions({}, {}), { txs: [], skipped: 0, matched: 0 });
+  assertDeep(inboxToTransactions({ items: 'no' }, {}), { txs: [], skipped: 0, matched: 0 });
 });
 
 test('inboxToTransactions: dos pagos a la misma llave en una tanda comparten categoría aprendida del historial', () => {
@@ -1073,12 +1073,71 @@ test('mergeInbox: deduplica, poda lo viejo y no marca cambio si nada cambió', (
   // Misma lectura otra vez: nada nuevo, nada que escribir (el workflow no hace commit).
   const same = mergeInbox(first.inbox, { items: [it('1', '2026-12-11T10:00:00Z')], unrecognized: [{ id: '9', receivedAt: '2026-12-11T09:00:00Z', reason: 'unrecognized' }] }, '2026-12-12T01:00:00.000Z');
   assertDeep([same.added, same.addedUnrecognized, same.changed, same.inbox.updatedAt], [0, 0, false, first.inbox.updatedAt]);
-  // Un id ya conocido como no reconocido no entra como ítem.
+  // Un id que antes no se reconocía y ahora llega como ítem (el parser mejoró) sale de "no reconocidos".
   const known = mergeInbox(first.inbox, { items: [it('9', '2026-12-11T09:00:00Z'), it('3', '2026-12-12T10:00:00Z')] }, '2026-12-13T00:00:00.000Z');
-  assertDeep([known.added, known.inbox.items.map((x) => x.id), known.inbox.unrecognized.length], [1, ['2', '1', '3'], 1]);
+  assertDeep([known.added, known.inbox.items.map((x) => x.id), known.inbox.unrecognized.length], [2, ['2', '9', '1', '3'], 0]);
   // Lo de más de 30 días se poda (y cuenta como cambio aunque no entre nada nuevo).
   const pruned = mergeInbox(first.inbox, {}, '2027-01-21T00:00:00.000Z');
   assertDeep([pruned.added, pruned.changed, pruned.inbox.items.length, pruned.inbox.unrecognized.length], [0, true, 0, 0]);
+});
+
+const MAIL_TRANSFER = `Bancolombia: JUAN PEREZ Transferiste $50,000.00 desde tu cuenta *1234 a la cuenta *9876543210 el 11/12/26 a las 20:56. ¿Dudas? Llámanos al 018000912345.`;
+const MAIL_TRANSFER_NEQUI = `Bancolombia: Transferiste $150,000 desde tu cuenta *1234 a la cuenta *3001234455 el 05/12/2026 a las 09:15. ¿Dudas?`;
+
+test('transferencias: año de 2 dígitos, monto con o sin decimales y avisos que se ignoran', () => {
+  const t = parseBancolombiaEmail(MAIL_TRANSFER);
+  assert(t.ok);
+  assertDeep([t.kind, t.amount, t.date, t.time, t.accountMask, t.destMask, t.description],
+    ['transfer', 50000, '2026-12-11', '20:56', '1234', '9876543210', 'Transferencia a cuenta *9876543210']);
+  const n = parseBancolombiaEmail(MAIL_TRANSFER_NEQUI);
+  assertDeep([n.amount, n.date, n.destMask], [150000, '2026-12-05', '3001234455']);
+  assertEqual(counterpartyTag(t), 'cuenta:9876543210');
+  assertDeep(parseBancolombiaEmail('Bancolombia: Muy bien. Inscribiste la cuenta de un tercero desde la Sucursal Virtual. Si no fuiste tú, llámanos.'),
+    { ok: false, reason: 'ignored' });
+});
+
+test('emailToTransaction: transferencia a una cuenta tuya es un traslado; a otra, un gasto', () => {
+  const map = { 4455: 'nequi' };
+  const own = emailToTransaction(parseBancolombiaEmail(MAIL_TRANSFER_NEQUI), { messageId: 't1', accountMap: map });
+  assert(own.ok);
+  assertDeep([own.tx.type, own.tx.accountId, own.tx.toAccountId, own.tx.categoryId, own.tx.description, own.tx.amount],
+    ['transfer', 'bank', 'nequi', 'transferencia', 'Traslado a Nequi', 150000]);
+  const other = emailToTransaction(parseBancolombiaEmail(MAIL_TRANSFER), { messageId: 't2', accountMap: map });
+  assertDeep([other.tx.type, other.tx.toAccountId, other.tx.categoryId, other.tx.description], ['expense', null, 'otros', 'Transferencia a cuenta *9876543210']);
+  assertDeep(other.tx.tags, ['bancolombia', 'cuenta:9876543210']);
+  // Sin mapa, o apuntando a la cuenta Banco, todo es un gasto.
+  assertEqual(emailToTransaction(parseBancolombiaEmail(MAIL_TRANSFER_NEQUI), { messageId: 't3' }).tx.type, 'expense');
+  assertEqual(emailToTransaction(parseBancolombiaEmail(MAIL_TRANSFER_NEQUI), { messageId: 't4', accountMap: { 4455: 'bank' } }).tx.type, 'expense');
+});
+
+test('inboxToTransactions: lo que ya registraste a mano (mismo tipo, monto y fecha) no vuelve como pendiente', () => {
+  const it = (id, amount, date) => ({ id, amount, date, time: '10:00', kind: 'card', instrument: 'debit', merchant: 'Tienda', llave: null, description: 'Tienda' });
+  const manual = (id, amount, date, type = 'expense') => ({ id, type, amount, date, categoryId: 'otros', description: 'a mano', tags: [], deleted: false });
+  const inbox = { items: [it('p1', 271215, '2026-12-06'), it('p2', 230930, '2026-12-06'), it('p3', 5000, '2026-12-07'), it('p4', 5000, '2026-12-07')] };
+  const r = inboxToTransactions(inbox, { categories: fx.categories, transactions: [manual('m1', 271215, '2026-12-06'), manual('m2', 5000, '2026-12-07'), manual('m3', 230930, '2026-12-05'), manual('m4', 230930, '2026-12-06', 'income')] });
+  // p1 lo tapa m1; p2 sigue (m3 es de otro día y m4 es un ingreso); de p3/p4 solo uno lo tapa m2.
+  assertDeep(r.txs.map((t) => t.id).sort(), ['mail:p2', 'mail:p4']);
+  assertEqual(r.matched, 2);
+  // Un movimiento ya importado (mail:) o borrado a mano no tapa nada.
+  const r2 = inboxToTransactions({ items: [it('p1', 271215, '2026-12-06')] }, { categories: fx.categories, transactions: [{ ...manual('mail:zz', 271215, '2026-12-06') }, { ...manual('m9', 271215, '2026-12-06'), deleted: true }] });
+  assertEqual(r2.txs.length, 1);
+});
+
+test('mergeInbox: un correo antes no reconocido que ahora sí se entiende pasa a ítem; las alarmas excluyen lo silencioso', () => {
+  const NOW = '2026-12-12T00:00:00.000Z';
+  const it = (id) => ({ id, receivedAt: '2026-12-11T10:00:00Z', amount: 1000, date: '2026-12-11', description: 'x' });
+  const prev = { app: 'finanzas-inbox', version: 1, updatedAt: 'a', items: [], unrecognized: [
+    { id: '1', receivedAt: '2026-12-11T10:00:00Z', reason: 'unrecognized' },
+    { id: '2', receivedAt: '2026-12-11T10:00:00Z', reason: 'manual' },
+    { id: '3', receivedAt: '2026-12-11T10:00:00Z', reason: 'unrecognized' }] };
+  const r = mergeInbox(prev, { items: [it('1'), it('2')], unrecognized: [{ id: '3', receivedAt: '2026-12-11T10:00:00Z', reason: 'unrecognized' }] }, NOW);
+  assertDeep(r.inbox.items.map((x) => x.id), ['1']);                       // el 1 se reconoció; el 2 sigue bloqueado como manual
+  assertDeep(r.inbox.unrecognized.map((x) => x.id).sort(), ['2', '3']);
+  assertDeep([r.added, r.addedUnrecognized], [1, 0]);                       // el 3 no es nuevo: no hay alarma otra vez
+  const quiet = mergeInbox(null, { unrecognized: [
+    { id: 'a', receivedAt: '2026-12-11T10:00:00Z', reason: 'ignored' }, { id: 'b', receivedAt: '2026-12-11T10:00:00Z', reason: 'credit-card' },
+    { id: 'c', receivedAt: '2026-12-11T10:00:00Z', reason: 'unrecognized' }] }, NOW);
+  assertEqual(quiet.addedUnrecognized, 1);
 });
 
 run();

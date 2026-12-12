@@ -1,22 +1,29 @@
-# Gastos automáticos desde las notificaciones de Bancolombia
+# Pagos detectados desde las notificaciones de Bancolombia
 
-Cada vez que pagas con la tarjeta débito o con QR, Bancolombia manda un correo. Un workflow de GitHub Actions
-lo lee de Gmail cada 30 minutos y la app crea el gasto sola al sincronizar. Costo: **$0**.
+Cada vez que pagas con la tarjeta débito, con QR o haces una transferencia, Bancolombia manda un correo. Un workflow de
+GitHub Actions lo lee de Gmail cada 30 minutos y la app te lo muestra para que lo confirmes. Costo: **$0**.
 
 ```
-Gmail ──IMAP (solo lectura)──► Actions en finanzas-data ──► bancolombia-inbox.json ──► app (al sincronizar) ──► gasto
+Gmail ──IMAP (solo lectura)──► Actions en finanzas-data ──► bancolombia-pending.json ──► app (al sincronizar) ──► bandeja ──► tú confirmas
 ```
 
-- El workflow guarda **solo** monto, fecha, comercio o llave y últimos dígitos de la cuenta; el cuerpo del correo
-  no se escribe ni se imprime.
-- La app crea el gasto con id `mail:<id del mensaje de Gmail>`: importar dos veces no duplica, y si lo borras no vuelve.
-- La descripción sale del correo (`QR a llave 0011…` o el comercio); edítala cuando quieras. La categoría se toma del último
-  gasto con la misma llave o comercio; si no hay, de las palabras clave del comercio; si no, "Otros".
-- Todo va a la cuenta **Banco**. Las compras con tarjeta de crédito no se registran (no salen del banco: son deuda).
-- Un correo que el parser no entiende nunca se convierte en gasto: el workflow termina en rojo y GitHub te avisa por correo.
-  Pásale el texto a Claude para añadir el formato.
-- El remitente se verifica con la autenticación de Gmail (DMARC o DKIM del dominio `notificacionesbancolombia.com`):
-  un correo falso que diga "Bancolombia: Compraste…" no entra.
+**Nada se registra solo.** Al abrir la app (y cuando un sync trae pagos nuevos), lo primero que aparece es la hoja
+**"Pagos detectados en Bancolombia"**: cada pago con su fecha y monto (los del correo), una descripción que puedes editar y su
+categoría. Tocas **Registrar** (o **Registrar todos**), o **Descartar** si no quieres que cuente. **Después** la cierra; en Inicio
+queda un aviso con **Revisar** para volver a abrirla.
+
+- El workflow guarda **solo** monto, fecha, comercio o llave y últimos dígitos de las cuentas; el cuerpo del correo no se escribe ni se imprime.
+- Registrar crea el movimiento con id `mail:<id del mensaje de Gmail>`: confirmar o descartar dos veces no duplica, y un pago descartado no vuelve.
+- **Lo que ya registraste a mano no se pide otra vez:** si existe un movimiento tuyo con el mismo tipo, monto y fecha, ese pago se da por registrado.
+- Descripción inicial: `QR a llave 0011…`, el comercio de la compra o `Transferencia a cuenta *9876…`. La categoría se toma del último
+  movimiento con la misma llave, comercio o cuenta; si no hay, de las palabras clave del comercio; si no, "Otros".
+- Todo sale de la cuenta **Banco**. Una transferencia a una cuenta tuya (por ejemplo Nequi) se propone como **traslado**, no como gasto:
+  el ajuste `mailAccountMap` (últimos dígitos → cuenta, p. ej. `{"1234": "nequi"}`) dice cuáles son tuyas.
+- Las compras con tarjeta de crédito no se proponen (no salen del banco: son deuda).
+- Un aviso que no es un movimiento (como la inscripción de una cuenta de un tercero) se ignora. Un correo que el parser no entiende
+  nunca se convierte en pago: el workflow termina en rojo y GitHub te avisa por correo. Pásale el texto a Claude para añadir el formato.
+- El remitente se verifica con la autenticación de Gmail (DMARC o DKIM del dominio `notificacionesbancolombia.com`): un correo falso
+  que diga "Bancolombia: Compraste…" no aparece en la bandeja.
 
 ## Puesta en marcha (una sola vez)
 
@@ -29,14 +36,15 @@ Gmail ──IMAP (solo lectura)──► Actions en finanzas-data ──► banc
    - `.github/workflows/bancolombia-inbox.yml`
    - `scripts/fetch-bancolombia.mjs`
 4. **Prueba:** *Actions → bancolombia-inbox → Run workflow*. Debe terminar en verde y, si hubo pagos en los últimos 7 días,
-   aparecer `bancolombia-inbox.json` en el repo.
-5. En la app, toca **Sincronizar**: aparece el aviso "N gastos nuevos desde Bancolombia".
+   aparecer `bancolombia-pending.json` en el repo. Con la opción **diagnose** imprime, para los correos que no entiende, la frase
+   con los números y nombres tapados (sirve para añadir formatos nuevos sin exponer datos).
+5. En la app, toca **Sincronizar**: se abre la bandeja con los pagos detectados.
 
 ## Límites
 
 - GitHub puede retrasar un cron entre 5 y 15 minutos. Con 30 minutos se usan ~1.500 de los 2.000 min/mes gratis de los
   repos privados; si te quedas corto, cambia el cron a cada hora.
 - El workflow mira los últimos 7 días de correo (`LOOKBACK_DAYS`); si no corre durante más tiempo, se pierden esos pagos.
-- La app importa **al sincronizar**, así que necesita abrirse (o estar en segundo plano) para traer los gastos.
-- Solo se entienden pagos con QR y compras con tarjeta débito. Transferencias, retiros y dinero recibido se añaden
-  cuando haya un correo de ejemplo.
+- La app trae el buzón **al sincronizar**, así que necesita abrirse (o estar en segundo plano) para ver los pagos nuevos.
+- Se entienden pagos con QR, compras con tarjeta débito y transferencias. Retiros y dinero recibido se añaden cuando haya un correo
+  de ejemplo.

@@ -54,7 +54,7 @@ finanzas-app/
     categorizer.js         auto-categorización + parser de entrada rápida
     app.js                 bootstrap + router
     ui/*.js                vistas (loans.js = Préstamos, usd.js = Dólares)
-    bancolombia.js         [compartido] parser de correos de Bancolombia → gasto; lógica del buzón (ver abajo)
+    bancolombia.js         [compartido] parser de correos de Bancolombia → pagos pendientes; lógica del buzón (ver abajo)
     trm.js                 TRM oficial (datos.gov.co) con caché diaria en localStorage
   vendor/chart.umd.min.js
   private/seed.json        datos iniciales del Excel (NO versionado; se importa desde Ajustes)
@@ -236,26 +236,32 @@ Id determinista `rec:<plantilla>:<YYYY-MM>` → idempotente entre dispositivos y
 - Préstamos: "Deudas (yo debo)" y "Cuentas por cobrar (me deben)"; "Registrar abono" crea el movimiento vinculado y el saldo se recalcula (saldo = total − Σ pagos vinculados).
 - UI: `font-variant-numeric: tabular-nums` global, rellenos de botón AA (`--accent-fill`, `--danger-fill`, `--good-fill`, ≥ 4,5:1 con texto blanco), `pct()` con coma decimal.
 
-## Gastos desde correos de Bancolombia (`js/bancolombia.js`, `docs/EMAIL.md`)
+## Pagos desde correos de Bancolombia (`js/bancolombia.js`, `js/ui/mailinbox.js`, `docs/EMAIL.md`)
 Funciones puras compartidas por la app y el script del workflow (Node, sin DOM):
 ```js
-parseBancolombiaEmail(text) → {ok:true, kind:'qr'|'card', instrument:'account'|'debit'|'credit', amount, date, time,
-  accountMask, merchant|null, llave|null, description} | {ok:false, reason:'unrecognized'|'bad-amount'|'bad-date'}
+parseBancolombiaEmail(text) → {ok:true, kind:'qr'|'card'|'transfer', instrument:'account'|'debit'|'credit', amount, date, time,
+  accountMask, destMask|null, merchant|null, llave|null, description}
+  | {ok:false, reason:'unrecognized'|'ignored'|'bad-amount'|'bad-date'}     // 'ignored' = aviso que no es un movimiento
 parseCopAmount(raw) → number|null          // "16,200.00" y "271.215,00"
-emailToTransaction(parsed, {messageId, categories, transactions}) → {ok:true, tx} | {ok:false, reason}
-  // id `mail:<messageId>`, gasto en Banco, descripción del correo, tags ['bancolombia', 'llave:…'|'comercio:…'];
-  // categoría: última con la misma etiqueta → keywords del comercio → 'otros'. 'credit-card' no se registra.
+emailToTransaction(parsed, {messageId, categories, transactions, accountMap}) → {ok:true, tx} | {ok:false, reason}
+  // borrador con id `mail:<messageId>`, gasto en Banco, tags ['bancolombia', 'llave:…'|'comercio:…'|'cuenta:…'];
+  // transferencia a una cuenta de `accountMap` (últimos dígitos → cuenta propia) = type 'transfer' Banco → esa cuenta;
+  // categoría: última con la misma etiqueta → keywords del comercio → 'otros'. 'credit-card' no se propone.
 classifyMail({id, from, authResults, text, receivedAt}) → {kind:'item', item} | {kind:'unrecognized', entry:{id, receivedAt, reason}}
 senderAuthenticated(authResults)           // dmarc=pass o dkim=pass del dominio de Bancolombia (Authentication-Results de Gmail)
 mergeInbox(prev, {items, unrecognized}, nowIso, keepDays=30) → {inbox, added, addedUnrecognized, changed}
-inboxToTransactions(inbox, {existingIds, categories, transactions}) → {txs, skipped}
-inboxPathFor(syncPath) → 'bancolombia-inbox.json' junto al archivo de datos
+  // un id antes no reconocido que ahora se entiende pasa a ítem; 'manual' lo bloquea; addedUnrecognized ignora ignored/credit-card/manual
+inboxToTransactions(inbox, {existingIds, categories, transactions, accountMap}) → {txs, skipped, matched}
+  // pendientes por confirmar: salta lo existente (incluso borrado) y lo que ya está a mano (mismo tipo, monto y fecha; cada uno tapa un correo)
+inboxPathFor(syncPath) → 'bancolombia-pending.json' junto al archivo de datos
 ```
-Flujo: el workflow (`tools/mail-ingest/`) lee Gmail por IMAP y escribe `bancolombia-inbox.json`
+Flujo: el workflow (`tools/mail-ingest/`) lee Gmail por IMAP y escribe `bancolombia-pending.json`
 (`{app:'finanzas-inbox', version:1, updatedAt, items:[…], unrecognized:[…]}`, sin cuerpos de correo) en `finanzas-data`.
-`sync.js` lo lee **después** de traer lo remoto (así no pisa un gasto ya importado y editado en otro dispositivo), crea los
-gastos que faltan (`store.get` incluye borrados: borrar un importado no lo regenera) y, si creó alguno, hace otro ciclo para
-enviarlos. Un buzón ausente o dañado se ignora sin afectar el sync. `sync.onMailImported(fn)` avisa a la UI (toast).
+`sync.js` lo lee **después** de traer lo remoto y lo guarda en el ajuste de dispositivo `mailInbox` (no se sincroniza ni va en
+respaldos); un buzón ausente o dañado se ignora sin afectar el sync. `sync.onMailInbox(fn)` avisa a la app, que calcula
+`state.data.mailPending` (`ui/mailinbox.pendingMail`) y abre la bandeja una vez por sesión sin interrumpir otra hoja; en Inicio queda
+el aviso "N pagos detectados · Revisar". **Registrar** guarda el movimiento con el id del correo; **Descartar** lo guarda con
+`deleted: true` (tumba): no reaparece, tampoco en otros dispositivos. El ajuste sincronizado `mailAccountMap` marca las cuentas propias.
 
 ## UX
 - **Celular** (<1024px, diseñado para iPhone 13 Pro 390×844): barra de pestañas inferior (Inicio, Movimientos,

@@ -1,9 +1,9 @@
-// Lee de Gmail (IMAP, solo lectura) las notificaciones de Bancolombia y actualiza bancolombia-inbox.json.
+// Lee de Gmail (IMAP, solo lectura) las notificaciones de Bancolombia y actualiza bancolombia-pending.json.
 // Corre dentro del workflow de GitHub Actions del repo privado finanzas-data. Solo guarda los campos extraídos
 // (monto, fecha, comercio/llave, cuenta): el cuerpo de los correos nunca se escribe ni se imprime.
 //
 // Entorno: GMAIL_USER, GMAIL_APP_PASSWORD (contraseña de aplicación), PARSER_DIR (checkout de finanzas-app),
-//          INBOX_OUT (archivo a escribir, por defecto bancolombia-inbox.json), LOOKBACK_DAYS (por defecto 7).
+//          INBOX_OUT (archivo a escribir, por defecto bancolombia-pending.json), LOOKBACK_DAYS (por defecto 7).
 
 import { readFile, writeFile, appendFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -12,7 +12,7 @@ import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 
 const { GMAIL_USER, GMAIL_APP_PASSWORD, PARSER_DIR, GITHUB_OUTPUT } = process.env;
-const OUT = process.env.INBOX_OUT || 'bancolombia-inbox.json';
+const OUT = process.env.INBOX_OUT || 'bancolombia-pending.json';
 const DAYS = Math.max(1, Math.min(30, Number(process.env.LOOKBACK_DAYS) || 7));
 if (!GMAIL_USER || !GMAIL_APP_PASSWORD || !PARSER_DIR) {
   console.error('Faltan GMAIL_USER, GMAIL_APP_PASSWORD o PARSER_DIR.');
@@ -31,6 +31,32 @@ function gmailAuthResults(source) {
   }
   return '';
 }
+
+/** Texto de un correo. Muchos llegan solo en HTML y la librería deja `text` vacío: en ese caso se limpia el HTML. */
+function htmlToPlain(html) {
+  return String(html || '')
+    .replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<br\s*\/?>|<\/(p|div|tr|li|h\d)>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&([aeiou])acute;/gi, (_, v) => ({ a: 'á', e: 'é', i: 'í', o: 'ó', u: 'ú' })[v.toLowerCase()]).replace(/&ntilde;/gi, 'ñ')   // &oacute; → ó
+    .replace(/&nbsp;/gi, ' ').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&amp;/gi, '&');
+}
+const bodyText = (mail) => (mail.text && mail.text.trim()) || htmlToPlain(mail.html);
+
+/** Solo para diagnóstico: la frase del correo con dígitos y nombres tapados, para ver el formato sin exponer datos. */
+function maskForDiag(text) {
+  const KEEP = new Set(['QR', 'PSE', 'ATM', 'COP', 'USD', 'SMS']);
+  const flat = String(text || '').replace(/\s+/g, ' ');
+  const at = flat.search(/Bancolombia:/i);
+  const head = 'Bancolombia: '.length;   // el verbo que sigue ("Compraste", "Transferiste"…) es justo lo que hay que ver
+  return (at >= 0 ? flat.slice(at) : flat).slice(0, 260)
+    .replace(/\d/g, '#')
+    .replace(/\b[A-ZÁÉÍÓÚÑ]{2,}\b/g, (w) => (KEEP.has(w) ? w : 'XXX'))
+    .replace(/(?<=\S )[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+/g, (w, off) => (at >= 0 && off === head ? w : 'Xxx'));
+}
+const DIAGNOSE = process.env.DIAGNOSE === 'true';
 
 let prev = null;
 try { prev = JSON.parse(await readFile(OUT, 'utf8')); } catch { /* primera vez */ }
@@ -54,10 +80,11 @@ try {
           id: msg.emailId,
           from: mail.from?.value?.[0]?.address || '',
           authResults: gmailAuthResults(msg.source),
-          text: mail.text || '',
+          text: bodyText(mail),
           receivedAt: new Date(msg.internalDate).toISOString(),
         });
         (r.kind === 'item' ? items : unrecognized).push(r.kind === 'item' ? r.item : r.entry);
+        if (DIAGNOSE && r.kind === 'unrecognized') console.log(`DIAG [${r.entry.reason}] (texto ${String(mail.text || '').length}, html ${String(mail.html || '').length}) ${maskForDiag(bodyText(mail))}`);
       }
     }
   } finally { lock.release(); }

@@ -107,11 +107,13 @@ export const DEFAULT_SETTINGS = Object.freeze({
   openingCash: 0,              // saldo inicial en efectivo
   usdRate: 0,                  // tasa COP por USD escrita a mano (0 = usar la TRM)
   templates: [],               // plantillas rápidas y recurrentes (ver js/recurring.js); se sincronizan
+  mailAccountMap: {},          // cuentas propias a las que transfieres: últimos dígitos → cuenta ({'1234': 'nequi'}); un envío a ellas es un traslado
+  mailInbox: null,             // buzón de pagos detectados en los correos de Bancolombia (lo trae el sync; solo este dispositivo)
 });
 
 // Ajustes propios de cada dispositivo: nunca viajan en la sincronización. Los secretos/estado del
 // sync, el repositorio configurado y el tema (cada pantalla puede preferir uno distinto).
-export const DEVICE_SETTINGS = Object.freeze(['syncRepo', 'syncToken', 'syncPath', 'lastSyncAt', 'lastPushAt', 'seeded', 'theme']);
+export const DEVICE_SETTINGS = Object.freeze(['syncRepo', 'syncToken', 'syncPath', 'lastSyncAt', 'lastPushAt', 'seeded', 'theme', 'mailInbox']);
 // Preferencias del usuario que se sincronizan entre dispositivos (last-write-wins por clave).
 export const SYNCED_SETTINGS = Object.freeze(Object.keys(DEFAULT_SETTINGS).filter((k) => !DEVICE_SETTINGS.includes(k)));
 // Marca para ajustes guardados por versiones anteriores (sin updatedAt): pierden ante cualquier edición fechada.

@@ -63,6 +63,7 @@ export function render(el, ctx) {
   el.innerHTML = `<div class="home-view">
     ${viewHead('Inicio')}
     ${hasDemo(ctx) ? demoBanner() : ''}
+    ${ctx.mailPending?.length ? mailBanner(ctx.mailPending.length) : ''}
     ${kpis(s, ctx, loanStatuses)}
     <div class="dash">
       <div class="stack span-7">
@@ -77,6 +78,7 @@ export function render(el, ctx) {
   </div>`;
 
   const view = el.querySelector('.home-view');
+  view.querySelector('[data-review-mail]')?.addEventListener('click', () => ctx.reviewMail());
   view.querySelector('[data-pending]')?.addEventListener('toggle', (e) => { open.pending = e.currentTarget.open; });
   view.addEventListener('click', (e) => {
     const b = e.target.closest('[data-dismiss], [data-more], [data-add-income], [data-clear-demo]');
@@ -128,6 +130,11 @@ function onboarding() {
         </div>
         <p class="hint" style="margin-top:16px">Los datos de prueba (≈30 movimientos, 2 préstamos y 2 compras de dólares) se pueden borrar de una vez.</p>`)}
     </div>`;
+}
+
+function mailBanner(n) {
+  return `<div class="demo-banner mail-banner" role="status"><span><strong>${n} ${n === 1 ? 'pago detectado' : 'pagos detectados'}</strong> en Bancolombia por registrar.</span>
+    <button type="button" class="btn small primary" data-review-mail>Revisar</button></div>`;
 }
 
 function demoBanner() {

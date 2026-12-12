@@ -1,4 +1,4 @@
-# Lee Gmail cada 30 min y deja los gastos de Bancolombia en bancolombia-inbox.json; la app los importa al sincronizar.
+# Lee Gmail cada 30 min y deja los gastos de Bancolombia en bancolombia-pending.json; la app los importa al sincronizar.
 # Vive en el repo PRIVADO finanzas-data. Secretos requeridos (Settings → Secrets and variables → Actions):
 #   GMAIL_USER, GMAIL_APP_PASSWORD
 name: bancolombia-inbox
@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: '*/30 * * * *'
   workflow_dispatch:
+    inputs:
+      diagnose:
+        description: 'Imprimir en el log la frase (con números y nombres tapados) de los correos no reconocidos'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -44,13 +49,14 @@ jobs:
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           PARSER_DIR: app
+          DIAGNOSE: ${{ inputs.diagnose }}
         run: node scripts/fetch-bancolombia.mjs
 
       - name: Guardar el buzón
         run: |
           git config user.name "finanzas-inbox"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add bancolombia-inbox.json
+          git add bancolombia-pending.json
           if ! git diff --cached --quiet; then
             git commit -m "inbox: ${{ steps.fetch.outputs.added }} gasto(s) nuevo(s)"
             git pull --rebase --autostash
