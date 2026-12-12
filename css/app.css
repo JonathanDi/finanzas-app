@@ -350,8 +350,9 @@ body.privacy .money-input:not(:focus) { -webkit-text-security: disc; text-securi
 .link-btn { background: none; border: 0; padding: 0; color: var(--accent-ink); font-weight: 600; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; min-height: 0; }
 
 /* Presupuesto (en Inicio): barra + marca de hoy */
-.k-budget .meter.pace { margin-top: 10px; height: 10px; overflow: visible; }
-.meter .marker { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); border-radius: 1px; opacity: .7; }
+.k-budget .meter.pace { margin-top: 12px; height: 12px; overflow: visible; }
+.k-budget .meter.pace.ok { --fill: var(--good); }   /* el mismo verde que el texto "Proyección" */
+.meter .marker { position: absolute; top: -5px; bottom: -5px; width: 3px; background: var(--ink); border-radius: 2px; box-shadow: 0 0 0 2px var(--surface); }
 .k-budget .sub { margin-top: 8px; }
 
 /* Por pagar (desplegable) */
@@ -388,7 +389,8 @@ body.privacy .money-input:not(:focus) { -webkit-text-security: disc; text-securi
 .meter {
   --fill: var(--accent);
   position: relative; height: 6px; border-radius: 999px; overflow: hidden;
-  background: color-mix(in srgb, var(--fill) 16%, var(--surface-2));
+  background: var(--surface-3);   /* respaldo: iOS < 16.2 no entiende color-mix y la pista quedaba invisible */
+  background: color-mix(in srgb, var(--fill) 22%, var(--surface-3));
 }
 .meter > span { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: var(--fill); max-width: 100%; }
 .meter.warn { --fill: var(--warn); }
@@ -485,12 +487,14 @@ body.privacy .money-input:not(:focus) { -webkit-text-security: disc; text-securi
 .search-box { position: relative; display: block; }
 .search-box svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; color: var(--muted); pointer-events: none; }
 .search-box .input { padding-left: 38px; border-radius: 999px; background: var(--surface); }
-.filter-row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; align-items: center; }
-.filter-row .seg button { padding: 0 6px; }
+.filter-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: center; }
+.filter-row .seg { grid-column: 1 / -1; }
+.filter-row .seg button { padding: 0 4px; font-size: .875rem; }
 .select-sm.active { border-color: var(--accent); color: var(--accent-ink); }
 @media (min-width: 768px) {
   .filters { grid-template-columns: minmax(0, 1fr) auto; }
-  .filter-row { grid-template-columns: auto 220px; }
+  .filter-row { grid-template-columns: auto 180px 180px; }
+  .filter-row .seg { grid-column: auto; }
   .filter-row .seg button { padding: 0 14px; }
 }
 .totals-bar {
