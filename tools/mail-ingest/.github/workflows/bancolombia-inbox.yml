@@ -1,0 +1,65 @@
+# Lee Gmail cada 30 min y deja los gastos de Bancolombia en bancolombia-inbox.json; la app los importa al sincronizar.
+# Vive en el repo PRIVADO finanzas-data. Secretos requeridos (Settings → Secrets and variables → Actions):
+#   GMAIL_USER, GMAIL_APP_PASSWORD
+name: bancolombia-inbox
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bancolombia-inbox
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      # El parser vive en el repo público de la app; aquí solo se lee.
+      - uses: actions/checkout@v4
+        with:
+          repository: JonathanDi/finanzas-app
+          ref: main
+          path: app
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Dependencias
+        run: |
+          echo '{"type":"module"}' > app/package.json
+          npm install --no-save --no-audit --no-fund imapflow mailparser
+
+      - name: Leer Gmail
+        id: fetch
+        env:
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          PARSER_DIR: app
+        run: node scripts/fetch-bancolombia.mjs
+
+      - name: Guardar el buzón
+        run: |
+          git config user.name "finanzas-inbox"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bancolombia-inbox.json
+          if ! git diff --cached --quiet; then
+            git commit -m "inbox: ${{ steps.fetch.outputs.added }} gasto(s) nuevo(s)"
+            git pull --rebase --autostash
+            git push
+          fi
+
+      # Falla a propósito si llegó un correo que no se entendió: GitHub te avisa por correo y lo ves en rojo.
+      - name: Avisar de correos no reconocidos
+        if: steps.fetch.outputs.unrecognized != '0'
+        run: |
+          echo "Hay correos de Bancolombia con un formato que el parser no conoce. Pásale el texto a Claude para añadirlo."
+          exit 1

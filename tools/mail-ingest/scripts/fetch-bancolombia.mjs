@@ -1,0 +1,73 @@
+// Lee de Gmail (IMAP, solo lectura) las notificaciones de Bancolombia y actualiza bancolombia-inbox.json.
+// Corre dentro del workflow de GitHub Actions del repo privado finanzas-data. Solo guarda los campos extraídos
+// (monto, fecha, comercio/llave, cuenta): el cuerpo de los correos nunca se escribe ni se imprime.
+//
+// Entorno: GMAIL_USER, GMAIL_APP_PASSWORD (contraseña de aplicación), PARSER_DIR (checkout de finanzas-app),
+//          INBOX_OUT (archivo a escribir, por defecto bancolombia-inbox.json), LOOKBACK_DAYS (por defecto 7).
+
+import { readFile, writeFile, appendFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { ImapFlow } from 'imapflow';
+import { simpleParser } from 'mailparser';
+
+const { GMAIL_USER, GMAIL_APP_PASSWORD, PARSER_DIR, GITHUB_OUTPUT } = process.env;
+const OUT = process.env.INBOX_OUT || 'bancolombia-inbox.json';
+const DAYS = Math.max(1, Math.min(30, Number(process.env.LOOKBACK_DAYS) || 7));
+if (!GMAIL_USER || !GMAIL_APP_PASSWORD || !PARSER_DIR) {
+  console.error('Faltan GMAIL_USER, GMAIL_APP_PASSWORD o PARSER_DIR.');
+  process.exit(2);
+}
+
+const { classifyMail, mergeInbox, SENDER_DOMAIN } = await import(pathToFileURL(join(resolve(PARSER_DIR), 'js', 'bancolombia.js')).href);
+
+/** Authentication-Results que Gmail añadió al recibir el mensaje: el de más arriba cuyo authserv-id es mx.google.com.
+ *  Los que trae el remitente van más abajo y se ignoran (se pueden falsificar). */
+function gmailAuthResults(source) {
+  const head = source.toString('latin1').split(/\r?\n\r?\n/, 1)[0].replace(/\r?\n[ \t]+/g, ' ');
+  for (const line of head.split(/\r?\n/)) {
+    const m = /^authentication-results:\s*(.*)$/i.exec(line);
+    if (m && /^mx\.google\.com\b/i.test(m[1].trim())) return m[1];
+  }
+  return '';
+}
+
+let prev = null;
+try { prev = JSON.parse(await readFile(OUT, 'utf8')); } catch { /* primera vez */ }
+
+const client = new ImapFlow({ host: 'imap.gmail.com', port: 993, secure: true, auth: { user: GMAIL_USER, pass: GMAIL_APP_PASSWORD }, logger: false });
+const items = [];
+const unrecognized = [];
+let scanned = 0;
+await client.connect();
+try {
+  // "Todos los mensajes" cubre también lo que un filtro archivó; el nombre depende del idioma, por eso se busca por rol.
+  const all = (await client.list()).find((b) => b.specialUse === '\\All')?.path || 'INBOX';
+  const lock = await client.getMailboxLock(all, { readOnly: true });
+  try {
+    const uids = await client.search({ gmraw: `from:${SENDER_DOMAIN} newer_than:${DAYS}d` }, { uid: true });
+    if (uids?.length) {
+      for await (const msg of client.fetch(uids, { uid: true, emailId: true, internalDate: true, source: true }, { uid: true })) {
+        scanned++;
+        const mail = await simpleParser(msg.source);
+        const r = classifyMail({
+          id: msg.emailId,
+          from: mail.from?.value?.[0]?.address || '',
+          authResults: gmailAuthResults(msg.source),
+          text: mail.text || '',
+          receivedAt: new Date(msg.internalDate).toISOString(),
+        });
+        (r.kind === 'item' ? items : unrecognized).push(r.kind === 'item' ? r.item : r.entry);
+      }
+    }
+  } finally { lock.release(); }
+} finally { await client.logout().catch(() => {}); }
+
+const res = mergeInbox(prev, { items, unrecognized }, new Date().toISOString());
+if (res.changed) await writeFile(OUT, JSON.stringify(res.inbox, null, 2) + '\n');
+console.log(`Correos leídos: ${scanned} · gastos nuevos: ${res.added} · no reconocidos nuevos: ${res.addedUnrecognized} · archivo ${res.changed ? 'actualizado' : 'sin cambios'}`);
+if (res.addedUnrecognized) {
+  const reasons = unrecognized.filter((u) => !(prev?.unrecognized || []).some((p) => p.id === u.id)).map((u) => `${u.id}:${u.reason}`);
+  console.log(`::warning::Correos de Bancolombia que no se pudieron leer (id:motivo): ${reasons.join(', ')}`);
+}
+if (GITHUB_OUTPUT) await appendFile(GITHUB_OUTPUT, `added=${res.added}\nunrecognized=${res.addedUnrecognized}\n`);

@@ -1,7 +1,7 @@
 // Service worker: cache-first para el shell de la app. Los datos nunca se precachean
 // (data/seed.json es opcional y va directo a la red); la API de GitHub (otro origen) no se toca.
 
-const VERSION = 'v24';
+const VERSION = 'v25';
 const CACHE = `finanzas-shell-${VERSION}`;
 
 const SHELL = [
@@ -25,6 +25,7 @@ const SHELL = [
   './js/categorizer.js',
   './js/trm.js',
   './js/recurring.js',
+  './js/bancolombia.js',
   './js/demo.js',
   './js/ui/components.js',
   './js/ui/charts.js',

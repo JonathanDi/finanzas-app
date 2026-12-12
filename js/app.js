@@ -253,6 +253,9 @@ function syncLabel(s) {
 
 function bindSyncStatus() {
   const btn = document.getElementById('sync-status');
+  sync.onMailImported((n) => toast(n === 1 ? '1 gasto nuevo desde Bancolombia' : `${n} gastos nuevos desde Bancolombia`, {
+    actionLabel: 'Ver', onAction: () => { location.hash = '#/movimientos'; },
+  }));
   sync.onStatus((s) => {
     const [label, short] = syncLabel(s);
     // Sin red no es un error: el listener 'online' reintenta solo (ver sync.js).

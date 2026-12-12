@@ -17,6 +17,10 @@ import { mergeSettings, mergeEntity } from '../js/sync.js';
 import { computeAlerts } from '../js/alerts.js';
 import { dueRecurring, applyRecurring, recurringId, createTemplate, templateToTransaction } from '../js/recurring.js';
 import { parseQuickEntry, suggestCategory, normalize } from '../js/categorizer.js';
+import {
+  parseBancolombiaEmail, parseCopAmount, emailToTransaction, isBancolombiaSender, counterpartyTag, mailTxId,
+  inboxPathFor, inboxItem, inboxToTransactions, senderAuthenticated, classifyMail, mergeInbox,
+} from '../js/bancolombia.js';
 import * as fx from './fixtures.js';
 
 // ---------- runner ----------
@@ -899,6 +903,182 @@ test('createTemplate normaliza y templateToTransaction arma el movimiento', () =
   const rec = { ...t, startMonth: '2026-01' };
   assertEqual(dueRecurring([rec], '2026-02-27').length, 0);
   assertEqual(dueRecurring([rec], '2026-02-28')[0].date, '2026-02-28');
+});
+
+// ---------- Correos de Bancolombia (datos inventados con la misma forma que los reales) ----------
+const MAIL_QR = `Alertas y Notificaciones
+¡Listo!
+Todo salió bien con tus movimientos
+Bancolombia: JUAN PEREZ pagaste $16,200.00 por codigo QR desde tu cuenta *1234 a la llave 0011223344 el 11/12/2026 a las 20:56. Con codigo QR es facil y de una. Dudas al 018000912345.
+Para que enviar plata siempre sea un éxito, estos consejos de seguridad:`;
+const MAIL_CARD = `Bancolombia: Compraste $271.215,00 en EXITO WOW VILLAMAYOR con tu T.Deb *5678, el 06/12/2026 a las 18:06. Si tienes dudas, encuentranos aqui: 6045109095 o 018000931987. Estamos cerca.`;
+
+test('parseCopAmount: formatos con coma o punto de miles y decimales', () => {
+  assertEqual(parseCopAmount('16,200.00'), 16200);
+  assertEqual(parseCopAmount('271.215,00'), 271215);
+  assertEqual(parseCopAmount('1.234.567,89'), 1234568);
+  assertEqual(parseCopAmount('1.200'), 1200);
+  assertEqual(parseCopAmount('1,200'), 1200);
+  assertEqual(parseCopAmount('5000'), 5000);
+  assertEqual(parseCopAmount('$ 950,50'), 951);
+  assertEqual(parseCopAmount('0,00'), null);
+  assertEqual(parseCopAmount('abc'), null);
+  assertEqual(parseCopAmount(''), null);
+});
+
+test('parseBancolombiaEmail: pago con QR', () => {
+  const p = parseBancolombiaEmail(MAIL_QR);
+  assert(p.ok, 'debe reconocerlo');
+  assertDeep([p.kind, p.instrument, p.amount, p.date, p.time, p.accountMask, p.llave, p.merchant],
+    ['qr', 'account', 16200, '2026-12-11', '20:56', '1234', '0011223344', null]);
+  assertEqual(p.description, 'QR a llave 0011223344');
+});
+
+test('parseBancolombiaEmail: compra con tarjeta débito', () => {
+  const p = parseBancolombiaEmail(MAIL_CARD);
+  assert(p.ok, 'debe reconocerlo');
+  assertDeep([p.kind, p.instrument, p.amount, p.date, p.time, p.accountMask, p.merchant, p.llave],
+    ['card', 'debit', 271215, '2026-12-06', '18:06', '5678', 'Exito Wow Villamayor', null]);
+  assertEqual(p.description, 'Exito Wow Villamayor');
+});
+
+test('parseBancolombiaEmail: tolera saltos de línea, espacios duros y mayúsculas', () => {
+  const messy = 'Bancolombia:\n  Compraste\u00a0$8.500,00 en  d1  zona 5\n con tu T.Deb *5678,\u00a0el 1/2/2027 a las 7:05.';
+  const p = parseBancolombiaEmail(messy);
+  assert(p.ok);
+  assertDeep([p.amount, p.merchant, p.date, p.time], [8500, 'D1 Zona 5', '2027-02-01', '07:05']);
+});
+
+test('parseBancolombiaEmail: lo que no entiende no se inventa', () => {
+  assertDeep(parseBancolombiaEmail(''), { ok: false, reason: 'unrecognized' });
+  assertDeep(parseBancolombiaEmail(null), { ok: false, reason: 'unrecognized' });
+  assertDeep(parseBancolombiaEmail('Hola, tu factura de luz está lista'), { ok: false, reason: 'unrecognized' });
+  assertDeep(parseBancolombiaEmail('Bancolombia: Recibiste $50.000,00 de JUAN en tu cuenta *1234 el 01/12/2026 a las 10:00.'),
+    { ok: false, reason: 'unrecognized' });
+  assertEqual(parseBancolombiaEmail('Bancolombia: Compraste $0,00 en TIENDA con tu T.Deb *5678, el 01/12/2026 a las 10:00.').reason, 'bad-amount');
+  assertEqual(parseBancolombiaEmail('Bancolombia: Compraste $10.000,00 en TIENDA con tu T.Deb *5678, el 31/02/2026 a las 10:00.').reason, 'bad-date');
+  assertEqual(parseBancolombiaEmail('Bancolombia: Compraste $10.000,00 en TIENDA con tu T.Deb *5678, el 01/12/2026 a las 25:00.').reason, 'bad-date');
+});
+
+test('emailToTransaction: arma el gasto, con id del mensaje, cuenta Banco y descripción del correo', () => {
+  const r = emailToTransaction(parseBancolombiaEmail(MAIL_QR), { messageId: 'abc123', categories: fx.categories });
+  assert(r.ok);
+  const t = r.tx;
+  assertDeep([t.id, t.type, t.amount, t.date, t.accountId, t.categoryId, t.description, t.deleted],
+    ['mail:abc123', 'expense', 16200, '2026-12-11', 'bank', 'otros', 'QR a llave 0011223344', false]);
+  assertDeep(t.tags, ['bancolombia', 'llave:0011223344']);
+  assertEqual(mailTxId('abc123'), t.id);
+});
+
+test('emailToTransaction: categoría por keyword del comercio y por historial de la misma llave', () => {
+  const card = emailToTransaction(parseBancolombiaEmail(MAIL_CARD), { messageId: 'm1', categories: fx.categories });
+  assertEqual(card.tx.categoryId, 'mercado');   // keyword "exito"
+  assertDeep(card.tx.tags, ['bancolombia', 'comercio:exito-wow-villamayor']);
+  // La llave ya categorizada (y la descripción editada a mano) fija la categoría del próximo pago a esa llave.
+  const history = [
+    { id: 'x1', type: 'expense', date: '2026-11-01', createdAt: '2026-11-01T10:00:00Z', categoryId: 'almuerzos', description: 'Almuerzo', tags: ['bancolombia', 'llave:0011223344'], deleted: false },
+    { id: 'x2', type: 'expense', date: '2026-11-20', createdAt: '2026-11-20T10:00:00Z', categoryId: 'restaurantes', description: 'Cena', tags: ['bancolombia', 'llave:0011223344'], deleted: false },
+    { id: 'x3', type: 'expense', date: '2026-11-25', createdAt: '2026-11-25T10:00:00Z', categoryId: 'ropa', description: 'Otra llave', tags: ['llave:9999'], deleted: false },
+    { id: 'x4', type: 'expense', date: '2026-12-01', createdAt: '2026-12-01T10:00:00Z', categoryId: 'salud', description: 'Borrado', tags: ['llave:0011223344'], deleted: true },
+  ];
+  const qr = emailToTransaction(parseBancolombiaEmail(MAIL_QR), { messageId: 'm2', categories: fx.categories, transactions: history });
+  assertEqual(qr.tx.categoryId, 'restaurantes');   // el más reciente no borrado con esa llave
+  assertEqual(qr.tx.description, 'QR a llave 0011223344');
+});
+
+test('emailToTransaction: tarjeta de crédito, texto no reconocido y falta de id no se registran', () => {
+  const credit = parseBancolombiaEmail('Bancolombia: Compraste $90.000,00 en CINE COLOMBIA con tu T.Cred *4321, el 05/12/2026 a las 19:30.');
+  assertEqual(credit.instrument, 'credit');
+  assertDeep(emailToTransaction(credit, { messageId: 'c1' }), { ok: false, reason: 'credit-card' });
+  assertDeep(emailToTransaction(parseBancolombiaEmail('nada'), { messageId: 'c2' }), { ok: false, reason: 'unrecognized' });
+  assertDeep(emailToTransaction(parseBancolombiaEmail(MAIL_QR), {}), { ok: false, reason: 'no-message-id' });
+});
+
+test('isBancolombiaSender y counterpartyTag', () => {
+  assert(isBancolombiaSender('alertasynotificaciones@ayn.notificacionesbancolombia.com'));
+  assert(isBancolombiaSender('Alertas y Notificaciones <alertasynotificaciones@an.notificacionesbancolombia.com>'));
+  assert(isBancolombiaSender('x@notificacionesbancolombia.com'));
+  assert(!isBancolombiaSender('x@notificacionesbancolombia.com.evil.co'));
+  assert(!isBancolombiaSender('x@evilnotificacionesbancolombia.com'));
+  assert(!isBancolombiaSender('sin arroba'));
+  assertEqual(counterpartyTag({ llave: '123', merchant: null }), 'llave:123');
+  assertEqual(counterpartyTag({ llave: null, merchant: 'Éxito Wow' }), 'comercio:exito-wow');
+  assertEqual(counterpartyTag({ llave: null, merchant: '' }), null);
+});
+
+test('buzón: ruta junto al archivo de datos e ítems sin el cuerpo del correo', () => {
+  assertEqual(inboxPathFor('finanzas.json'), 'bancolombia-inbox.json');
+  assertEqual(inboxPathFor(), 'bancolombia-inbox.json');
+  assertEqual(inboxPathFor('datos/finanzas.json'), 'datos/bancolombia-inbox.json');
+  const it = inboxItem(parseBancolombiaEmail(MAIL_CARD), { messageId: 1850123, receivedAt: '2026-12-06T23:06:10Z' });
+  assertDeep(Object.keys(it).sort(), ['accountMask', 'amount', 'date', 'description', 'id', 'instrument', 'kind', 'llave', 'merchant', 'receivedAt', 'time']);
+  assertEqual(it.id, '1850123');
+});
+
+test('inboxToTransactions: crea lo nuevo, salta lo existente, lo borrado, lo inválido y el crédito', () => {
+  const qr = inboxItem(parseBancolombiaEmail(MAIL_QR), { messageId: 'a1', receivedAt: 'x' });
+  const card = inboxItem(parseBancolombiaEmail(MAIL_CARD), { messageId: 'a2', receivedAt: 'x' });
+  const credit = { ...card, id: 'a3', instrument: 'credit' };
+  const bad = [{ id: 'a4', amount: -5, date: '2026-12-01', description: 'x' }, { id: 'a5', amount: 100.5, date: '2026-12-01', description: 'x' },
+    { id: 'a6', amount: 100, date: 'ayer', description: 'x' }, { id: 'a7', amount: 100, date: '2026-12-01', description: ' ' }, null, {}];
+  const inbox = { app: 'finanzas-inbox', version: 1, items: [qr, card, credit, ...bad] };
+  const r = inboxToTransactions(inbox, { categories: fx.categories });
+  assertDeep(r.txs.map((t) => t.id), ['mail:a2', 'mail:a1']);   // por fecha: la tarjeta (06/12) antes que el QR (11/12)
+  assertEqual(r.skipped, 7);
+  // Reimportar: lo que ya existe (incluso borrado por el usuario) no se vuelve a crear.
+  const again = inboxToTransactions(inbox, { categories: fx.categories, existingIds: new Set(['mail:a1', 'mail:a2']) });
+  assertEqual(again.txs.length, 0);
+  assertDeep(inboxToTransactions({}, {}), { txs: [], skipped: 0 });
+  assertDeep(inboxToTransactions({ items: 'no' }, {}), { txs: [], skipped: 0 });
+});
+
+test('inboxToTransactions: dos pagos a la misma llave en una tanda comparten categoría aprendida del historial', () => {
+  const mk = (id, date) => ({ ...inboxItem(parseBancolombiaEmail(MAIL_QR), { messageId: id, receivedAt: 'x' }), date });
+  const history = [{ id: 'h', type: 'expense', date: '2026-11-01', createdAt: '2026-11-01T00:00:00Z', categoryId: 'transporte', description: 'Taxi', tags: ['llave:0011223344'], deleted: false }];
+  const r = inboxToTransactions({ items: [mk('b1', '2026-12-01'), mk('b2', '2026-12-02')] }, { categories: fx.categories, transactions: history });
+  assertDeep(r.txs.map((t) => t.categoryId), ['transporte', 'transporte']);
+});
+
+const AUTH_OK = 'mx.google.com; dkim=pass header.i=@ayn.notificacionesbancolombia.com header.s=sel header.b=abc; spf=pass smtp.mailfrom=x; dmarc=pass (p=REJECT) header.from=notificacionesbancolombia.com';
+const FROM_OK = 'Alertas y Notificaciones <alertasynotificaciones@ayn.notificacionesbancolombia.com>';
+
+test('senderAuthenticated: exige dmarc o dkim del dominio de Bancolombia', () => {
+  assert(senderAuthenticated(AUTH_OK));
+  assert(senderAuthenticated('mx.google.com; dmarc=pass (p=NONE) header.from=an.notificacionesbancolombia.com'));
+  assert(senderAuthenticated('mx.google.com; dkim=pass header.i=@notificacionesbancolombia.com; dmarc=none'));
+  assert(!senderAuthenticated('mx.google.com; dkim=pass header.i=@evil.com; spf=pass; dmarc=pass header.from=evil.com'));
+  assert(!senderAuthenticated('mx.google.com; dkim=fail header.i=@notificacionesbancolombia.com; dmarc=fail header.from=notificacionesbancolombia.com'));
+  assert(!senderAuthenticated('mx.google.com; spf=pass smtp.mailfrom=notificacionesbancolombia.com'));
+  assert(!senderAuthenticated(''));
+  assert(!senderAuthenticated(undefined));
+});
+
+test('classifyMail: ítem válido y motivos de descarte', () => {
+  const base = { id: 77, from: FROM_OK, authResults: AUTH_OK, text: MAIL_QR, receivedAt: '2026-12-11T20:57:00Z' };
+  const ok = classifyMail(base);
+  assertEqual(ok.kind, 'item');
+  assertDeep([ok.item.id, ok.item.amount, ok.item.llave], ['77', 16200, '0011223344']);
+  assertDeep(classifyMail({ ...base, from: 'x@evil.com' }).entry, { id: '77', receivedAt: base.receivedAt, reason: 'sender' });
+  assertEqual(classifyMail({ ...base, authResults: 'dmarc=fail' }).entry.reason, 'auth');
+  assertEqual(classifyMail({ ...base, text: 'Bancolombia: Recibiste $5.000,00 en tu cuenta' }).entry.reason, 'unrecognized');
+  assertEqual(classifyMail({ ...base, text: 'Bancolombia: Compraste $9.000,00 en CINE con tu T.Cred *4321, el 05/12/2026 a las 19:30.' }).entry.reason, 'credit-card');
+  assertEqual(classifyMail({ ...base, text: 'Bancolombia: Compraste $0,00 en CINE con tu T.Deb *4321, el 05/12/2026 a las 19:30.' }).entry.reason, 'bad-amount');
+});
+
+test('mergeInbox: deduplica, poda lo viejo y no marca cambio si nada cambió', () => {
+  const NOW = '2026-12-12T00:00:00.000Z';
+  const it = (id, receivedAt) => ({ id, receivedAt, amount: 1000, date: '2026-12-01', description: 'x' });
+  const first = mergeInbox(null, { items: [it('1', '2026-12-11T10:00:00Z'), it('2', '2026-12-10T10:00:00Z')], unrecognized: [{ id: '9', receivedAt: '2026-12-11T09:00:00Z', reason: 'unrecognized' }] }, NOW);
+  assertDeep([first.added, first.addedUnrecognized, first.changed, first.inbox.items.map((x) => x.id), first.inbox.app], [2, 1, true, ['2', '1'], 'finanzas-inbox']);
+  // Misma lectura otra vez: nada nuevo, nada que escribir (el workflow no hace commit).
+  const same = mergeInbox(first.inbox, { items: [it('1', '2026-12-11T10:00:00Z')], unrecognized: [{ id: '9', receivedAt: '2026-12-11T09:00:00Z', reason: 'unrecognized' }] }, '2026-12-12T01:00:00.000Z');
+  assertDeep([same.added, same.addedUnrecognized, same.changed, same.inbox.updatedAt], [0, 0, false, first.inbox.updatedAt]);
+  // Un id ya conocido como no reconocido no entra como ítem.
+  const known = mergeInbox(first.inbox, { items: [it('9', '2026-12-11T09:00:00Z'), it('3', '2026-12-12T10:00:00Z')] }, '2026-12-13T00:00:00.000Z');
+  assertDeep([known.added, known.inbox.items.map((x) => x.id), known.inbox.unrecognized.length], [1, ['2', '1', '3'], 1]);
+  // Lo de más de 30 días se poda (y cuenta como cambio aunque no entre nada nuevo).
+  const pruned = mergeInbox(first.inbox, {}, '2027-01-21T00:00:00.000Z');
+  assertDeep([pruned.added, pruned.changed, pruned.inbox.items.length, pruned.inbox.unrecognized.length], [0, true, 0, 0]);
 });
 
 run();
