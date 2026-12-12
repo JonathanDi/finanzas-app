@@ -171,7 +171,7 @@ function render() {
   monthEl.hidden = !usesMonth(path, params);
   if (!monthEl.hidden) monthEl.innerHTML = monthNav(state.month, context(params).maxMonth);
   updateBackupFlag();
-  document.title = `${TITLES[path]} · Finanzas`;
+  document.title = `${TITLES[path]} · Tunjo`;
   if (routeChanged) {
     state.lastPath = path;
     window.scrollTo(0, 0);

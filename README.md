@@ -1,12 +1,17 @@
-# Finanzas
+# Tunjo
 
-App personal para registrar gastos e ingresos en segundos y ver analíticas y alertas accionables.
+App personal de finanzas para registrar gastos e ingresos en segundos y ver analíticas y alertas accionables.
 Funciona en el celular (instalable como app) y en el PC (dashboard con más gráficas). Costo: **$0**.
 
 - **Sin servidor:** HTML + CSS + JavaScript, sin frameworks ni build. Se publica en GitHub Pages.
 - **Offline-first:** los datos viven en el navegador (IndexedDB); la app abre al instante y funciona sin internet.
 - **Sincronización opcional PC ↔ celular:** un archivo JSON en un repositorio **privado** de GitHub
   (ver [docs/SYNC.md](docs/SYNC.md)).
+
+**El nombre y el logo.** *Tunjo* es el nombre de las figuras votivas de oro de los muiscas, las que se guardan en el Museo del Oro:
+oro, ahorro y herencia colombiana en una palabra corta. El logo es una moneda de oro con una **T** en negativo, con su grosor
+y su anillo grabado; la idea es una sola (moneda = inicial) y se lee igual a 16 px que a 512. El nombre solo es de la app: el
+repositorio sigue llamándose `finanzas-app` para no romper la dirección publicada ni la sincronización.
 
 ## Qué hace
 

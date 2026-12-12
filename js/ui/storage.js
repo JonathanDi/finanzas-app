@@ -35,13 +35,13 @@ export function backupIsStale(hasData, now = Date.now()) {
 
 export async function exportJson() {
   const data = await store.exportAll();
-  download(`finanzas-respaldo-${todayStr()}.json`, JSON.stringify(data, null, 2), 'application/json');
+  download(`tunjo-respaldo-${todayStr()}.json`, JSON.stringify(data, null, 2), 'application/json');
   writeLocal(LAST_EXPORT_KEY, new Date().toISOString());
   window.dispatchEvent(new CustomEvent('finanzas:backup'));
 }
 
 export function exportCsv(ctx) {
-  download(`finanzas-movimientos-${todayStr()}.csv`, transactionsCsv(ctx.transactions, ctx.catMap), 'text/csv');
+  download(`tunjo-movimientos-${todayStr()}.csv`, transactionsCsv(ctx.transactions, ctx.catMap), 'text/csv');
 }
 
 /* ---------- Importar con validación de esquema ---------- */
@@ -57,9 +57,9 @@ const COLLECTION_LABEL = {
  */
 export function validateBackup(raw) {
   let data = raw;
-  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('El archivo no tiene el formato de un respaldo de Finanzas.');
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('El archivo no tiene el formato de un respaldo de Tunjo.');
   if (!data.app && Array.isArray(data.transactions)) data = { app: 'finanzas', version: 1, ...data };
-  if (data.app !== 'finanzas') throw new Error('El archivo no es un respaldo de Finanzas (falta app: "finanzas").');
+  if (data.app !== 'finanzas') throw new Error('El archivo no es un respaldo de Tunjo (falta app: "finanzas").');
   if (data.version != null && (!Number.isInteger(data.version) || data.version > 1)) {
     throw new Error(`Versión de respaldo no soportada (${data.version}). Actualiza la app e inténtalo de nuevo.`);
   }

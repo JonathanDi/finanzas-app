@@ -1,4 +1,4 @@
-# Finanzas Personales — Arquitectura
+# Tunjo — Arquitectura
 
 ## Objetivos
 - Registrar gastos e ingresos en segundos desde el celular o el PC.
