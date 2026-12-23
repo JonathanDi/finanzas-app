@@ -166,14 +166,22 @@ export async function openStorageSheet(ctx) {
   const stale = backupIsStale(hasData);
   const pctUsed = info.quota && info.usage != null ? info.usage / info.quota : null;
 
+  const badToken = st.state === 'error' && /^Token/.test(st.error || '');
   inner.querySelector('.sheet-body').innerHTML = `
+    ${badToken ? `<form class="form-grid token-fix" novalidate>
+      <p class="storage-alert" role="alert">${esc(st.error)} Tus datos siguen en este dispositivo.</p>
+      <label class="field"><span>Token nuevo</span>
+        <input class="input" type="password" name="token" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label>
+      <button type="submit" class="btn primary">Guardar y sincronizar</button>
+      <p class="hint"><a href="https://github.com/settings/personal-access-tokens" target="_blank" rel="noopener">Ver o crear el token en GitHub</a></p>
+    </form>` : ''}
     <dl class="kv-list storage-kv">
       <div class="kv"><dt>Datos guardados</dt><dd class="num">${esc(kb(info.dataBytes))}</dd></div>
       <div class="kv"><dt>Espacio usado por la app</dt><dd class="num">${info.usage != null ? `${esc(kb(info.usage))}${pctUsed != null ? ` de ${esc(kb(info.quota))} (${pctUsed < 0.0001 ? '<0,01' : (pctUsed * 100).toLocaleString('es-CO', { maximumFractionDigits: 2 })} %)` : ''}` : 'no disponible'}</dd></div>
       <div class="kv"><dt>localStorage</dt><dd class="num">${info.lsBytes != null ? esc(kb(info.lsBytes)) : 'no disponible'}</dd></div>
       <div class="kv"><dt>Almacenamiento persistente</dt><dd>${info.persisted == null ? 'no disponible' : info.persisted ? 'Sí' : 'No (el navegador podría liberarlo)'}</dd></div>
       <div class="kv"><dt>Último respaldo (.json)</dt><dd>${last ? `${esc(when(last))}${age != null ? ` · hace ${age} d` : ''}` : 'Nunca'}</dd></div>
-      <div class="kv"><dt>Sincronización</dt><dd>${esc(syncLine(st))}</dd></div>
+      <div class="kv"><dt>Sincronización</dt><dd>${esc(badToken ? 'Detenida hasta que pegues un token nuevo' : syncLine(st))}</dd></div>
     </dl>
     ${stale ? `<p class="storage-alert" role="status">${last ? `Han pasado más de ${STALE_DAYS} días desde tu último respaldo.` : 'Aún no has exportado un respaldo.'} Exporta uno para estar tranquilo.</p>` : ''}
     <div class="btn-row">
@@ -211,6 +219,24 @@ export async function openStorageSheet(ctx) {
       const msg = await importFileSafely(file, mode);
       if (msg) { toast(msg); closeSheet(); }
     } catch (err) { toast(err.message, { duration: 8000 }); }
+  });
+  inner.querySelector('.token-fix')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const btn = form.querySelector('button');
+    const token = form.elements.token.value.trim();
+    if (!token) { form.elements.token.focus(); return; }
+    btn.disabled = true;
+    try {
+      const s = await store.getSettings();
+      sync.startAutoSync();
+      const r = await sync.configure(s.syncRepo, token, s.syncPath);
+      toast(`Sincronizado ✓ · ${r.pushed} enviados, ${r.pulled} recibidos`);
+      closeSheet();
+    } catch (err) {
+      toast(err.message, { duration: 8000 });
+      btn.disabled = false;
+    }
   });
   inner.querySelector('[data-st-sync]')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;   // después del await, e.currentTarget ya es null

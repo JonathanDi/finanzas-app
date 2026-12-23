@@ -66,7 +66,9 @@ export async function applyRecurring({ templates, today, getTx, putTx }) {
   let created = 0;
   for (const due of dueRecurring(templates, today)) {
     if (await getTx(due.id)) continue;   // ya generada (o borrada a propósito)
-    await putTx(templateToTransaction(due.template, due));
+    // Fecha fija: si otro dispositivo ya la editó o borró, su versión gana al sincronizar.
+    const stamp = `${due.date}T00:00:00.000Z`;
+    await putTx({ ...templateToTransaction(due.template, due), createdAt: stamp, updatedAt: stamp });
     created++;
   }
   return created;

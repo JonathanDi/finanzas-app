@@ -136,8 +136,9 @@ export async function get(store, id) {
   return reqP(os.get(id));
 }
 
-export async function put(store, obj) {
-  const rec = store === 'meta' ? { ...obj } : { ...obj, updatedAt: nowISO() };
+/** `updatedAt` fijo: para lo generado solo (recurrentes), de modo que cualquier edición a mano le gane. */
+export async function put(store, obj, { updatedAt } = {}) {
+  const rec = store === 'meta' ? { ...obj } : { ...obj, updatedAt: updatedAt || nowISO() };
   const { tx, os } = await objectStore(store, 'readwrite');
   os.put(rec);
   await txDone(tx);
@@ -284,9 +285,25 @@ export async function importAll(data, { mode = 'merge' } = {}) {
 
   if (data.settings && typeof data.settings === 'object') {
     for (const [k, v] of Object.entries(data.settings)) {
-      if (k in DEFAULT_SETTINGS && !LOCAL_ONLY_SETTINGS.includes(k)) await setSetting(k, v);
+      if (!(k in DEFAULT_SETTINGS) || LOCAL_ONLY_SETTINGS.includes(k)) continue;
+      if (mode === 'replace') await setSetting(k, v);
+      else await mergeSetting(k, v, data.exportedAt);
     }
   }
+}
+
+/**
+ * "Combinar": un ajuste del archivo solo entra si es más reciente que el local, y conserva la fecha del
+ * respaldo para que no le gane a ediciones posteriores de otro dispositivo al sincronizar.
+ */
+async function mergeSetting(key, value, exportedAt) {
+  const cur = await get('meta', key);
+  const at = String(exportedAt || EPOCH_ISO);
+  if (cur ? String(cur.updatedAt || EPOCH_ISO) >= at : JSON.stringify(value) === JSON.stringify(DEFAULT_SETTINGS[key])) return;
+  const { tx, os } = await objectStore('meta', 'readwrite');
+  os.put({ key, value, updatedAt: at });
+  await txDone(tx);
+  notify({ store: 'meta', op: 'setting', key, source: 'local' });
 }
 
 // ───────────────────────── Datos iniciales ─────────────────────────

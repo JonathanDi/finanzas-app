@@ -21,6 +21,7 @@ import {
   parseBancolombiaEmail, parseCopAmount, emailToTransaction, isBancolombiaSender, counterpartyTag, mailTxId,
   inboxPathFor, inboxItem, inboxToTransactions, senderAuthenticated, classifyMail, mergeInbox,
 } from '../js/bancolombia.js';
+import { parseMoney, parsePastedMoney } from '../js/ui/components.js';
 import * as fx from './fixtures.js';
 
 // ---------- runner ----------
@@ -1144,6 +1145,18 @@ test('mergeInbox: un correo antes no reconocido que ahora sí se entiende pasa a
     { id: 'a', receivedAt: '2026-12-11T10:00:00Z', reason: 'ignored' }, { id: 'b', receivedAt: '2026-12-11T10:00:00Z', reason: 'credit-card' },
     { id: 'c', receivedAt: '2026-12-11T10:00:00Z', reason: 'unrecognized' }] }, NOW);
   assertEqual(quiet.addedUnrecognized, 1);
+});
+
+test('parseMoney: los centavos se redondean, no multiplican el monto', () => {
+  assertDeep(['312.450,75', '17500,50', '312450.75', '312.450', '1.23', '12,', ''].map(parseMoney), [312451, 17501, 312451, 312450, 123, 12, 0]);
+  assertDeep(['$ 312.450,75', '16,200.00', '500.50', '485.469,44', '1.200', '228,19'].map(parsePastedMoney), [312451, 16200, 501, 485469, 1200, 228]);
+});
+
+test('inboxToTransactions: un gasto igual en otra cuenta no tapa el pago del banco', () => {
+  const item = { id: 'z1', amount: 18000, date: '2026-12-06', time: '10:00', kind: 'qr', instrument: 'account', merchant: null, llave: '1', description: 'QR a llave 1' };
+  const mine = (accountId) => ({ id: 'm', type: 'expense', amount: 18000, date: '2026-12-06', accountId, categoryId: 'otros', tags: [], deleted: false });
+  const run = (accountId) => inboxToTransactions({ items: [item] }, { categories: fx.categories, transactions: [mine(accountId)] }).txs.length;
+  assertDeep([run('cash'), run('nequi'), run('bank')], [1, 1, 0]);
 });
 
 run();

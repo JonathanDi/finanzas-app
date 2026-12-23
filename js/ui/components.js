@@ -5,19 +5,54 @@ import { TX, accountName, accountOf } from '../model.js';
 
 /* ---------- Dinero ---------- */
 
-/** Texto con separadores → entero (solo dígitos). */
+/**
+ * Separa un monto es-CO en parte entera y decimales (null si no tiene). La coma seguida de 0-2 dígitos es
+ * decimal; el punto es de miles, salvo un único punto tras 4+ dígitos ("312450.75"), que no puede serlo.
+ */
+function splitMoney(text) {
+  const s = String(text ?? '').replace(/[^\d.,]/g, '');
+  const m = /^(.*),(\d{0,2})$/.exec(s) || /^(\d{4,})\.(\d{1,2})$/.exec(s);
+  return m ? { int: m[1].replace(/\D/g, ''), dec: m[2] } : { int: s.replace(/\D/g, ''), dec: null };
+}
+
+/** Texto con separadores → pesos enteros (los centavos se redondean, no se concatenan). */
 export function parseMoney(text) {
-  const digits = String(text ?? '').replace(/\D/g, '');
-  return digits ? Number(digits) : 0;
+  const { int, dec } = splitMoney(text);
+  return Math.round(Number(`${int || 0}.${dec || 0}`));
+}
+
+/** Texto pegado desde el banco o un correo: el último punto o coma seguido de 1-2 dígitos es decimal. */
+export function parsePastedMoney(text) {
+  const s = String(text ?? '').replace(/[^\d.,]/g, '').replace(/[.,]+$/, '');
+  const m = /^(.*)[.,](\d{1,2})$/.exec(s);
+  const int = (m ? m[1] : s).replace(/\D/g, '');
+  return Math.round(Number(`${int || 0}.${m ? m[2] : 0}`));
 }
 
 /** Formatea en vivo un <input> de dinero conservando la posición del cursor. */
 export function bindMoneyInput(input) {
-  input.addEventListener('input', () => {
-    const before = input.value;
+  // Los centavos se ven mientras se escribe y se redondean al salir del campo.
+  input.addEventListener('blur', () => {
+    if (splitMoney(input.value).dec === null) return;
+    const n = parseMoney(input.value);
+    input.value = n ? number(n) : '';
+  });
+  input.addEventListener('input', (e) => {
+    let before = input.value;
     const caret = input.selectionStart ?? before.length;
+    if (/^insertFrom(Paste|Drop)/.test(e.inputType || '')) {
+      const pasted = parsePastedMoney(before);
+      input.value = pasted ? number(pasted) : '';
+      return;
+    }
+    if (e.data === '.') before = `${before.slice(0, caret - 1)},${before.slice(caret)}`;   // punto tecleado = decimal
     const digitsLeft = before.slice(0, caret).replace(/\D/g, '').length;
-    const n = parseMoney(before);
+    const { int, dec } = splitMoney(before);
+    const n = Number(int || 0);
+    if (dec !== null) {
+      input.value = `${number(n)},${dec}`;
+      return;
+    }
     input.value = n ? number(n) : '';
     let pos = 0;
     for (let seen = 0; pos < input.value.length && seen < digitsLeft; pos++) {

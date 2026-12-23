@@ -213,7 +213,7 @@ async function registerRecurring() {
     return await applyRecurring({
       templates, today: todayStr(),
       getTx: (id) => store.get('transactions', id),
-      putTx: (tx) => store.put('transactions', tx),
+      putTx: (tx) => store.put('transactions', tx, { updatedAt: tx.updatedAt }),
     });
   } catch (err) {
     console.warn('[recurring] no se pudieron registrar', err);
@@ -263,7 +263,7 @@ function syncLabel(s) {
   if (s.state === 'off') return ['Local', 'Local'];
   if (s.state === 'syncing') return ['Sincronizando…', 'Sincronizando…'];
   if (s.state === 'error' && s.offline) return ['Sin conexión', 'Sin red'];
-  if (s.state === 'error' && /^Token/.test(s.error || '')) return ['⚠ Token vencido', '⚠ Token'];
+  if (s.state === 'error' && /^Token/.test(s.error || '')) return ['⚠ Token rechazado', '⚠ Token'];
   if (s.state === 'error') return ['⚠ Error', '⚠ Error'];
   if (s.pending || !s.lastSyncAt) return ['Sincronizar', 'Sincronizar'];
   return [`✓ Sincronizado ${hhmm(s.lastSyncAt)}`, `✓ ${hhmm(s.lastSyncAt)}`];

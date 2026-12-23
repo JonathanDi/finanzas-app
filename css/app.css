@@ -531,6 +531,7 @@ textarea.input { min-height: 80px; resize: vertical; }
 .hint { font-size: .8125rem; color: var(--muted); }
 .errors { color: var(--danger-ink); font-size: .875rem; }
 .errors:empty { display: none; }
+.sheet .errors { scroll-margin-bottom: 96px; }   /* la barra de acciones fija no lo tapa */
 .input-with-btn { display: flex; gap: 8px; }
 .input-with-btn .btn { flex: none; }
 

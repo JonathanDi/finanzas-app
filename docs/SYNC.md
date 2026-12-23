@@ -17,7 +17,7 @@ cualquier versión anterior desde GitHub.
 ## 2. Crear el token (una sola vez)
 
 1. Entra a <https://github.com/settings/personal-access-tokens/new> (*Fine-grained token*).
-2. Nombre: `finanzas-app`. Expiración: **1 año** (pon un recordatorio para renovarlo).
+2. Nombre: `finanzas-app`. Expiración: **1 año** (GitHub propone 30 días: cámbialo, y pon un recordatorio para renovarlo).
 3. *Repository access* → **Only select repositories** → elige solo `finanzas-data`.
 4. *Permissions* → *Repository permissions* → **Contents: Read and write**. Nada más.
 5. *Generate token* y cópialo (empieza por `github_pat_`). GitHub no lo vuelve a mostrar; si lo

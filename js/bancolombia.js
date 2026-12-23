@@ -199,7 +199,7 @@ export function inboxItem(parsed, { messageId, receivedAt }) {
 /**
  * Pendientes por confirmar a partir del buzón: borradores de movimiento (sin guardar). Salta lo que ya existe (aunque
  * esté borrado: descartar un pendiente no lo hace volver), lo que no valida, las compras con tarjeta de crédito y lo
- * que ya registraste a mano: un movimiento tuyo (no importado) con el mismo tipo, monto y fecha cuenta como ese pago
+ * que ya registraste a mano: un movimiento tuyo del Banco (no importado) con el mismo tipo, monto y fecha cuenta como ese pago
  * (cada uno de los tuyos tapa un solo correo). Los de la misma tanda cuentan como historial para categorizar.
  * @param {object} inbox contenido de bancolombia-pending.json
  * @param {{existingIds?:Set<string>, categories?:object[], transactions?:object[], accountMap?:object}} ctx
@@ -208,7 +208,9 @@ export function inboxItem(parsed, { messageId, receivedAt }) {
 export function inboxToTransactions(inbox, { existingIds = new Set(), categories = [], transactions = [], accountMap = {} } = {}) {
   const items = Array.isArray(inbox?.items) ? inbox.items : [];
   const history = [...transactions];
-  const manual = transactions.filter((t) => !t.deleted && !String(t.id).startsWith('mail:'));
+  // Los pagos del correo salen del Banco: un gasto en Efectivo, Nequi u OnTop del mismo monto es otro pago.
+  const manual = transactions.filter((t) => !t.deleted && !String(t.id).startsWith('mail:')
+    && (t.accountId || 'bank') === 'bank' && !t.usdMoveId);
   const txs = [];
   let skipped = 0;
   let matched = 0;

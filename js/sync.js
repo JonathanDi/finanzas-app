@@ -114,7 +114,7 @@ async function gh(path, token, { method = 'GET', body, allow404 = false } = {}) 
 
 function httpError(res) {
   const s = res.status;
-  if (s === 401) return new Error('Token inválido o vencido. Crea uno nuevo en GitHub y pégalo en Ajustes.');
+  if (s === 401) return new Error('Token rechazado por GitHub: venció, se borró o se regeneró. Pega uno nuevo.');
   if ((s === 403 || s === 429) && (res.headers.get('x-ratelimit-remaining') === '0' || s === 429)) {
     return new Error('GitHub limitó las peticiones temporalmente. Intenta de nuevo en unos minutos.');
   }

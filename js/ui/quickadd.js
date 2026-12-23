@@ -343,7 +343,11 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   root.querySelector('[data-date="yesterday"]').addEventListener('click', () => { dateEl.value = yesterdayStr(); paintDate(); });
   root.querySelector('[data-date="daybefore"]').addEventListener('click', () => { dateEl.value = dayBeforeYesterdayStr(); paintDate(); });
   dateEl.addEventListener('change', paintDate);
-  amountEl.addEventListener('input', () => { st.amountAuto = false; });
+  amountEl.addEventListener('input', () => {
+    st.amountAuto = false;
+    errorsEl.textContent = '';
+    amountEl.removeAttribute('aria-invalid');
+  });
   descEl.addEventListener('input', onDescription);
   form.addEventListener('submit', (e) => { e.preventDefault(); save({ another: false }); });
   // Ctrl/Cmd + Enter: guardar y crear otro (Enter guarda; Esc cierra la hoja).

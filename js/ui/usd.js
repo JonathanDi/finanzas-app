@@ -501,7 +501,9 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
     const cents = parseUsdCents(form.elements.cents.value);
     const fee = parseUsdCents(form.elements.feeCents.value);
     const net = Math.max(cents - fee, 0);   // lo que llega al comercio: monto − fee
-    if (copAuto && trm.value) form.elements.cop.value = net ? money(net / 100 * trm.value).replace(/[^\d.]/g, '') : '';
+    // Solo un gasto pagado desde OnTop se estima con la TRM. En un retiro o comisión, los pesos son los que
+    // llegaron al Banco: se escriben a mano (autollenarlos subía el saldo del Banco).
+    if (copAuto) form.elements.cop.value = isExp() && net && trm.value ? money(net / 100 * trm.value).replace(/[^\d.]/g, '') : '';
     feePaint();
     const lines = rateLines({ trm: trm.value, cents, fee, cop: parseMoney(form.elements.cop.value) });
     root.querySelector('[data-rate]').innerHTML = lines.html;
