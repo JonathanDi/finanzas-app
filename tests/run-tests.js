@@ -22,6 +22,7 @@ import {
   inboxPathFor, inboxItem, inboxToTransactions, senderAuthenticated, classifyMail, mergeInbox,
 } from '../js/bancolombia.js';
 import { parseMoney, parsePastedMoney } from '../js/ui/components.js';
+import { gmfAmount, gmfApplies } from '../js/model.js';
 import * as fx from './fixtures.js';
 
 // ---------- runner ----------
@@ -1157,6 +1158,12 @@ test('inboxToTransactions: un gasto igual en otra cuenta no tapa el pago del ban
   const mine = (accountId) => ({ id: 'm', type: 'expense', amount: 18000, date: '2026-12-06', accountId, categoryId: 'otros', tags: [], deleted: false });
   const run = (accountId) => inboxToTransactions({ items: [item] }, { categories: fx.categories, transactions: [mine(accountId)] }).txs.length;
   assertDeep([run('cash'), run('nequi'), run('bank')], [1, 1, 0]);
+});
+
+test('4x1000: 0,4 % solo de lo que sale del Banco', () => {
+  assertDeep([gmfAmount(1914308), gmfAmount(100)], [7657, 0]);
+  const t = (p) => gmfApplies({ type: 'expense', amount: 10000, accountId: 'bank', categoryId: 'otros', ...p });
+  assertDeep([t({}), t({ type: 'transfer' }), t({ type: 'income' }), t({ accountId: 'cash' }), t({ usdMoveId: 'u' }), t({ categoryId: 'gmf' })], [true, true, false, false, false, false]);
 });
 
 run();

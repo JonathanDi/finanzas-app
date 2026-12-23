@@ -41,6 +41,14 @@ export const USD_INCOME_CATEGORY = 'salario';
 export const USD_FEE_CATEGORY = 'comisiones-ontop';
 export const usdLinkedId = (moveId, role) => `${moveId}:${role}`;
 
+// 4x1000 (GMF): un gasto aparte, ligado al movimiento del Banco que lo causó (id `gmf:<id>`).
+export const GMF_CATEGORY = 'gmf';
+export const gmfId = (txId) => `gmf:${txId}`;
+export const gmfAmount = (amount) => Math.round((Number(amount) || 0) * 4 / 1000);
+/** Solo lo que sale del Banco: gastos (no los pagados desde OnTop) y traslados. */
+export const gmfApplies = (t) => !!t && (t.accountId || 'bank') === 'bank' && (t.type === 'expense' || t.type === 'transfer')
+  && !t.usdMoveId && t.categoryId !== GMF_CATEGORY && gmfAmount(t.amount) > 0;
+
 // Categorías por defecto. Las primeras 11 vienen de la pestaña "General" del Excel.
 // keywords: palabras (normalizadas, sin tildes) que disparan la auto-categorización.
 const c = (id, name, icon, color, opts = {}) => ({
@@ -86,6 +94,7 @@ export const DEFAULT_CATEGORIES = [
   // 'pago-prestamo' es fijo: las cuotas no se extrapolan linealmente (no hay alerta de ritmo).
   c('pago-prestamo', 'Pago de préstamos', '🏦', '#5c7cfa', { fixed: true, keywords: ['pago prestamo', 'cuota prestamo', 'abono prestamo', 'abono deuda', 'pago deuda'] }),
   c('cobro-prestamo', 'Cobro de préstamos', '🤝', '#20c997', { type: TX.INCOME, keywords: ['me pago', 'abono a mi favor', 'cobro prestamo'] }),
+  c('gmf', '4x1000', '🏛️', '#868e96'),
 ].map((cat, i) => ({ ...cat, order: i }));
 
 export const DEFAULT_SETTINGS = Object.freeze({

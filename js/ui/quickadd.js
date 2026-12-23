@@ -2,11 +2,12 @@
 
 import * as store from '../store.js';
 import { parseQuickEntry, suggestCategory, normalize } from '../categorizer.js';
-import { TX, LOAN, LOAN_CATEGORY, ACCOUNTS, DEFAULT_ACCOUNT, ACCOUNT_IDS, accountOf, accountName, createTransaction, validateTransaction, todayStr } from '../model.js';
+import { TX, LOAN, LOAN_CATEGORY, ACCOUNTS, DEFAULT_ACCOUNT, ACCOUNT_IDS, accountOf, accountName, createTransaction, validateTransaction, todayStr, gmfId, gmfAmount, gmfApplies, GMF_CATEGORY } from '../model.js';
 import { loanStatus } from '../analytics.js';
 import { createTemplate, templateToTransaction } from '../recurring.js';
 import { openConvert } from './usd.js';
 import { esc, number, money } from '../format.js';
+import { GMF_KEY } from './mailinbox.js';
 import { openSheet, closeSheet, sheetHeader, toast, confirmDialog, parseMoney, bindMoneyInput, readLocal, writeLocal } from './components.js';
 
 const FALLBACK_CAT = { [TX.EXPENSE]: 'otros', [TX.INCOME]: 'otros-ingresos', [TX.TRANSFER]: 'transferencia' };
@@ -118,6 +119,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
         <label class="check"><input type="checkbox" id="qa-recurring"> Repetir mensualmente</label>
         <label class="check"><input type="checkbox" id="qa-template"> Guardar como plantilla</label>
       </div>`}
+      <label class="check" data-gmf><input type="checkbox" id="qa-gmf"> <span data-gmf-label>Registrar 4x1000</span></label>
       <p class="errors" role="alert"></p>
       <div class="btn-row end sheet-actions">
         ${editing ? '<button type="button" class="btn ghost danger" data-delete>Eliminar</button><button type="button" class="btn" data-duplicate title="Abre uno nuevo igual, con fecha de hoy">Duplicar</button>' : '<button type="button" class="btn" data-another>Guardar y otro</button>'}
@@ -138,6 +140,17 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   const loanField = root.querySelector('[data-loan-field]');
   const loanSel = root.querySelector('#qa-loan');
   bindMoneyInput(amountEl);
+  const gmfEl = root.querySelector('#qa-gmf');
+  const hadGmf = editing && data.transactions.some((t) => t.id === gmfId(tx.id) && !t.deleted);
+  // Al editar refleja lo que ya hay; al crear, la última elección.
+  gmfEl.checked = editing ? hadGmf : readLocal(GMF_KEY) === '1';
+
+  function paintGmf() {
+    const amount = parseMoney(amountEl.value);
+    const applies = st.accountId === 'bank' && (st.type === TX.EXPENSE || st.type === TX.TRANSFER) && !tx?.usdMoveId && st.categoryId !== GMF_CATEGORY;
+    root.querySelector('[data-gmf]').style.display = applies ? '' : 'none';
+    root.querySelector('[data-gmf-label]').textContent = `Registrar 4x1000${gmfAmount(amount) ? ` (${money(gmfAmount(amount))})` : ''}`;
+  }
 
   function paintType() {
     root.querySelectorAll('.seg.type button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.type === st.type)));
@@ -157,6 +170,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
 
   /** Cuenta (o "Desde") y, en un traslado, "Hacia": la de destino no puede ser la de origen. */
   function paintAccounts() {
+    paintGmf();
     const chip = (a, selected, attr) => `<button type="button" class="chip" ${attr}="${a.id}" aria-pressed="${selected}"><span aria-hidden="true">${a.icon}</span>${esc(a.name)}</button>`;
     acctEl.innerHTML = ACCOUNTS.map((a) => chip(a, a.id === st.accountId, 'data-acct')).join('');
     if (st.type !== TX.TRANSFER) return;
@@ -171,6 +185,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
         ${c.id === st.suggestedId && !st.manualCat ? '<span class="sug">sugerido</span>' : ''}
       </button>`).join('');
     paintLoan();
+    paintGmf();
   }
 
   /** Selector de préstamo: solo con 'pago-prestamo' / 'cobro-prestamo' y préstamos de esa dirección. */
@@ -229,6 +244,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
       amountEl.value = usual ? number(usual) : '';
       st.amountAuto = Boolean(usual);
     }
+    paintGmf();
     if (st.manualCat || st.type === TX.TRANSFER) return;
     const sug = suggestCategory(parsed.description, { categories: data.categories, transactions: data.transactions });
     const cat = sug.categoryId ? data.catMap.get(sug.categoryId) : null;
@@ -289,11 +305,14 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     errorsEl.textContent = '';
     amountEl.removeAttribute('aria-invalid');
     const saved = await store.put('transactions', rec);
+    const gmfOn = gmfEl.checked;
+    await store.setGmf(saved, gmfOn);
+    if (gmfApplies(saved)) writeLocal(GMF_KEY, gmfOn ? '1' : '0');
     if (rec.type !== TX.TRANSFER) writeLocal(LAST_ACCOUNT_KEY, rec.accountId);
     await saveTemplateIfAsked(rec);
     const undo = editing
-      ? () => store.put('transactions', tx)
-      : () => store.remove('transactions', saved.id);
+      ? async () => { await store.put('transactions', tx); await store.setGmf(tx, hadGmf); }
+      : async () => { await store.remove('transactions', saved.id); await store.setGmf(saved, false); };
     // El aviso dice qué se guardó (la categoría pudo salir del autocategorizador).
     const cat = data.catMap.get(rec.categoryId);
     const what = rec.type === TX.TRANSFER ? 'Traslado' : `${cat ? `${cat.icon || ''} ${cat.name}`.trim() : 'Movimiento'}`;
@@ -344,6 +363,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   root.querySelector('[data-date="daybefore"]').addEventListener('click', () => { dateEl.value = dayBeforeYesterdayStr(); paintDate(); });
   dateEl.addEventListener('change', paintDate);
   amountEl.addEventListener('input', () => {
+    paintGmf();
     st.amountAuto = false;
     errorsEl.textContent = '';
     amountEl.removeAttribute('aria-invalid');
@@ -373,8 +393,9 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     const ok = await confirmDialog({ title: '¿Eliminar este movimiento?', ok: 'Eliminar', danger: true });
     if (!ok) return;
     await store.remove('transactions', tx.id);
+    await store.setGmf(tx, false);
     closeSheet();
-    toast('Movimiento eliminado', { actionLabel: 'Deshacer', onAction: () => store.put('transactions', { ...tx, deleted: false }) });
+    toast('Movimiento eliminado', { actionLabel: 'Deshacer', onAction: async () => { await store.put('transactions', { ...tx, deleted: false }); await store.setGmf(tx, hadGmf); } });
   });
 
   // Si viene prellenado sin categoría (p. ej. desde un deseo comprado), sugerir una.

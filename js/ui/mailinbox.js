@@ -4,9 +4,11 @@
 
 import * as store from '../store.js';
 import { inboxToTransactions } from '../bancolombia.js';
-import { TX, accountName } from '../model.js';
+import { TX, accountName, gmfAmount, gmfApplies } from '../model.js';
 import { esc, money, dateLabel } from '../format.js';
-import { openSheet, closeSheet, sheetHeader, toast, confirmDialog } from './components.js';
+import { openSheet, closeSheet, sheetHeader, toast, confirmDialog, readLocal, writeLocal } from './components.js';
+
+export const GMF_KEY = 'finanzas.gmf';   // última elección de "Registrar 4x1000"
 
 /** Pagos pendientes de confirmar (borradores de movimiento sin guardar), del más antiguo al más reciente. */
 export async function pendingMail(data) {
@@ -45,6 +47,7 @@ function card(tx, cats) {
       <input class="input" type="text" data-desc autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done" value="${esc(tx.description)}">
     </label>
     ${isTransfer ? '' : `<label class="field"><span>Categoría</span><select class="input" data-cat>${catOptions}</select></label>`}
+    ${gmfApplies(tx) ? `<label class="check"><input type="checkbox" data-gmf${readLocal(GMF_KEY) === '1' ? ' checked' : ''}> Registrar 4x1000 (${esc(money(gmfAmount(tx.amount)))})</label>` : ''}
     <div class="btn-row end">
       <button type="button" class="btn ghost danger small" data-skip>Descartar</button>
       <button type="button" class="btn primary small" data-ok>Registrar</button>
@@ -84,7 +87,9 @@ export function openMailInbox({ data, drafts }) {
 
   const register = async (li) => {
     const tx = fromCard(li);
-    await store.put('transactions', tx);
+    const saved = await store.put('transactions', tx);
+    const gmf = li.querySelector('[data-gmf]');
+    if (gmf) { await store.setGmf(saved, gmf.checked); writeLocal(GMF_KEY, gmf.checked ? '1' : '0'); }
     left.delete(li.dataset.id);
     li.remove();
   };

@@ -11,7 +11,7 @@
 
 import {
   SYNCED_STORES, DEFAULT_CATEGORIES, DEFAULT_SETTINGS, SYNCED_SETTINGS, EPOCH_ISO,
-  createTransaction, createCategory, createBudget, createWishItem, createLoan, createUsdMove, nowISO,
+  createTransaction, createCategory, createBudget, createWishItem, createLoan, createUsdMove, nowISO, gmfId, gmfAmount, gmfApplies, GMF_CATEGORY,
 } from './model.js';
 
 const DB_NAME = 'finanzas';
@@ -183,6 +183,18 @@ async function writeMany(store, objs, { stamp, lww }) {
 export async function bulkPut(store, objs, { fromSync = false } = {}) {
   const written = await writeMany(store, objs, { stamp: !fromSync, lww: fromSync });
   if (written) notify({ store, op: 'bulkPut', source: fromSync ? 'sync' : 'local' });
+}
+
+/** Pone o quita el 4x1000 de un movimiento; si cambió el monto o la fecha, lo recalcula. */
+export async function setGmf(parent, on) {
+  const id = gmfId(parent.id);
+  const cur = await get('transactions', id);
+  if (on && !parent.deleted && gmfApplies(parent)) {
+    await put('transactions', createTransaction({
+      id, type: 'expense', amount: gmfAmount(parent.amount), date: parent.date, accountId: 'bank', categoryId: GMF_CATEGORY,
+      description: `4x1000 · ${parent.description || 'movimiento'}`, createdAt: cur?.createdAt,
+    }));
+  } else if (cur && !cur.deleted) await remove('transactions', id);
 }
 
 // ───────────────────────── Ajustes (store 'meta') ─────────────────────────

@@ -209,7 +209,7 @@ export function inboxToTransactions(inbox, { existingIds = new Set(), categories
   const items = Array.isArray(inbox?.items) ? inbox.items : [];
   const history = [...transactions];
   // Los pagos del correo salen del Banco: un gasto en Efectivo, Nequi u OnTop del mismo monto es otro pago.
-  const manual = transactions.filter((t) => !t.deleted && !String(t.id).startsWith('mail:')
+  const manual = transactions.filter((t) => !t.deleted && !/^(mail|gmf):/.test(String(t.id))
     && (t.accountId || 'bank') === 'bank' && !t.usdMoveId);
   const txs = [];
   let skipped = 0;

@@ -87,6 +87,11 @@ Montos: **enteros en COP, siempre positivos**; el signo lo da `type`.
   - `DEVICE_SETTINGS` (`syncRepo`, `syncToken`, `syncPath`, `lastSyncAt`, `lastPushAt`, `seeded`, `theme`) nunca salen del dispositivo.
   - Filas de versiones anteriores sin `updatedAt` cuentan como `EPOCH_ISO` (pierden ante cualquier edición fechada).
 
+### 4x1000
+Opcional por movimiento: "Registrar 4x1000" (al registrar o en la bandeja) crea un gasto aparte en `gmf` con id `gmf:<id>` por el
+0,4 % de lo que sale del Banco (gasto o traslado). `store.setGmf` lo recalcula al editar y lo borra con su movimiento.
+Las plantillas de un toque y los recurrentes no lo agregan.
+
 ### Regla contable de los préstamos
 Recibir un préstamo **no es un ingreso** y prestar **no es un gasto**: es deuda o dinero por cobrar, y
 contarlos inflaría o hundiría la tasa de ahorro y el presupuesto del mes. El préstamo vive solo en la
