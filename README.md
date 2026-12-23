@@ -17,16 +17,16 @@ repositorio sigue llamándose `finanzas-app` para no romper la dirección public
 
 | Vista | Para qué |
 |---|---|
-| Inicio | Balance del mes (entró − salió), presupuesto con proyección al cierre, lo que falta pagar este mes (fijos y cuotas, con su lista), ahorro vs. meta, deudas, las 3 alertas principales y avance por categoría |
+| Inicio | COP disponibles (Banco, Nequi y Efectivo), flujo neto del mes, patrimonio en dólares, ejecución del presupuesto, lo que falta pagar este mes, ahorro, deudas, las 3 alertas principales y avance por categoría |
 | Movimientos | Lista por día, filtros, edición, exportar CSV |
-| Presupuesto | Presupuesto mensual por categoría, copiar del mes anterior |
-| Deseos | Lista de compras deseadas, plan de ahorro mensual por deseo (calculadora), abonos y avance vs. plan |
-| Préstamos | Lo que te prestaron y lo que prestaste: saldo, cuotas, próximo pago, historial de pagos |
-| Dólares | Saldo en dólares de OnTop (valorado a la TRM oficial), salario recibido (cuenta como ingreso en pesos), conversiones con su tasa real, entradas y salidas |
+| Planificación → Presupuesto | Presupuesto mensual por categoría, copiar del mes anterior |
+| Planificación → Deseos | Lista de compras deseadas, plan de ahorro mensual por deseo (calculadora), abonos y avance vs. plan |
+| Patrimonio → Préstamos | Lo que te prestaron y lo que prestaste: saldo, cuotas, próximo pago, historial de pagos |
+| Patrimonio → Dólares | Saldo en dólares de OnTop (valorado a la TRM oficial), salario recibido (cuenta como ingreso en pesos), conversiones con su tasa real, entradas y salidas |
 | Análisis | Tendencia de 6 meses, categoría × mes, patrón semanal, gastos sin presupuesto |
 | Ajustes | Sincronización, metas, categorías, respaldo/importación (los cambios se guardan solos) |
 
-En el celular la barra inferior tiene Inicio, Movimientos, Presupuesto, Deseos y **Más** (Préstamos, Dólares, Análisis y Ajustes); en el PC todo está en la barra lateral.
+Hay cinco secciones (Inicio, Movimientos, Planificación, Patrimonio y Análisis): en el celular en la barra inferior y en el PC en la barra lateral. Ajustes se abre con el engranaje de la barra superior.
 
 **Registro rápido:** botón **+** (o tecla **N** en el PC). Escribe `almuerzo 17000`, `taxi 35k` o
 `mercado 1,2m`: la app separa el monto y sugiere la categoría según tu historial.
@@ -42,7 +42,7 @@ minimizarla. Las preferencias (ingreso esperado, metas…) viajan entre disposit
 
 **Préstamos:** recibir un préstamo no cuenta como ingreso (ni prestar como gasto); solo los pagos se
 registran, como gasto en *Pago de préstamos* o ingreso en *Cobro de préstamos*, vinculados al préstamo.
-Las cuotas pendientes del mes aparecen en *Por pagar este mes* de Inicio. En el celular se llega desde la pestaña **Más** o la tarjeta *Deudas* de Inicio.
+Las cuotas pendientes del mes aparecen en *Por pagar este mes* de Inicio. Se llega desde **Patrimonio** o la tarjeta *Deudas* de Inicio.
 
 ## Usarla
 

@@ -232,7 +232,7 @@ Id determinista `rec:<plantilla>:<YYYY-MM>` → idempotente entre dispositivos y
 - `analytics.accountBalances` = saldo por cuenta y total; `analytics.liquidity` = COP disponibles (suma de las tres; antes «Balance disponible real»): saldo inicial + ingresos − gastos ± traslados ± préstamos + pesos de conversiones − pesos pagados al comprar dólares. Lo de OnTop entra y sale por el Banco. Lo que vive en USD (salario con `usdCents`, gastos/fees con `usdMoveId`) no cuenta hasta convertirse.
 - `analytics.usdPosition`: costo promedio ponderado = (salarios en pesos a la TRM + entradas con `cop` pagados) / USD correspondientes; ganancia no realizada = saldo × (tasa − costo). Tasa = `usdRate` (escrita a mano en Dólares) o TRM (`trm.effectiveRate`). Una entrada USD con `cop` > 0 es una compra; sin `cop` es saldo inicial sin costo conocido.
 - `analytics.healthMetrics`: tasa de ahorro, meses de supervivencia (liquidez / gasto mensual promedio de hasta 3 meses cerrados) y categoría que más subió (≥ $10.000 y % mayor).
-- Inicio: 4 KPI (Disponible real, Flujo neto, Patrimonio USD, Ejecución de presupuesto con marca del día) + Por pagar, Ahorro y Deudas. Estado vacío: "Registrar mi primer movimiento" y "Cargar datos de prueba" (`js/demo.js`: ids `demo-*`, ≈30 movimientos, 2 préstamos, 2 compras de dólares; banner "Borrar datos de prueba"; avisa si la sincronización está conectada).
+- Inicio: 4 KPI (COP disponibles, Flujo neto, Patrimonio USD, Ejecución de presupuesto con marca del día) + Por pagar, Ahorro y Deudas. Estado vacío: "Registrar mi primer movimiento" y "Cargar datos de prueba" (`js/demo.js`: ids `demo-*`, ≈30 movimientos, 2 préstamos, 2 compras de dólares; banner "Borrar datos de prueba"; avisa si la sincronización está conectada).
 - Préstamos: "Deudas (yo debo)" y "Cuentas por cobrar (me deben)"; "Registrar abono" crea el movimiento vinculado y el saldo se recalcula (saldo = total − Σ pagos vinculados).
 - UI: `font-variant-numeric: tabular-nums` global, rellenos de botón AA (`--accent-fill`, `--danger-fill`, `--good-fill`, ≥ 4,5:1 con texto blanco), `pct()` con coma decimal.
 
@@ -264,14 +264,14 @@ el aviso "N pagos detectados · Revisar". **Registrar** guarda el movimiento con
 `deleted: true` (tumba): no reaparece, tampoco en otros dispositivos. El ajuste sincronizado `mailAccountMap` marca las cuentas propias.
 
 ## UX
-- **Celular** (<1024px, diseñado para iPhone 13 Pro 390×844): barra de pestañas inferior (Inicio, Movimientos,
-  Presupuesto, Deseos, **Más** → `#/mas` con Préstamos, Análisis y Ajustes; "Más" queda activo en esas rutas),
+- **Celular** (<1024px, diseñado para iPhone 13 Pro 390×844): barra de pestañas inferior con las 5 secciones
+  (Inicio, Movimientos, Planificación, Patrimonio, Análisis); Ajustes va en el engranaje de la barra superior.
   botón flotante “+”, hoja de captura rápida (monto grande con teclado numérico, descripción con sugerencia de
   categoría, chips de categoría, gasto/ingreso, fecha = hoy). Áreas seguras con `env(safe-area-inset-*)`,
   campos ≥16px (iOS no hace zoom), áreas táctiles ≥44px, sin desplazamiento horizontal de la página (tablas
   anchas como el mapa categoría×mes se desplazan dentro de su contenedor).
-- **Inicio**: Balance del mes (ingresos − gastos), Presupuesto (gastado de presupuestado, barra con la marca del
-  día y proyección al cierre), Por pagar este mes (`pendingFixed + pendingLoanPayments`, desplegable con la lista:
+- **Inicio**: COP disponibles (con saldo por cuenta), Flujo neto del mes, Patrimonio USD y Ejecución de presupuesto
+  (ver "Inicio, dólares y salud financiera"), Por pagar este mes (`pendingFixed + pendingLoanPayments`, desplegable con la lista:
   fijos con presupuesto > gastado y cuotas `installmentPendingThisMonth` de préstamos recibidos; la parte de
   "Pago de préstamos" ya cubierta por las cuotas no se repite, así la lista suma el total), Ahorro vs. meta y
   Deudas (solo con préstamos recibidos activos). Alertas: las 3 más graves + "Ver todas (N)". Categorías: 6 + "Ver todas".

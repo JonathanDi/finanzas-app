@@ -1,7 +1,7 @@
 # Pagos detectados desde las notificaciones de Bancolombia
 
 Cada vez que pagas con la tarjeta débito, con QR o haces una transferencia, Bancolombia manda un correo. Un workflow de
-GitHub Actions lo lee de Gmail cada 30 minutos y la app te lo muestra para que lo confirmes. Costo: **$0**.
+GitHub Actions lo lee de Gmail varias veces al día y la app te lo muestra para que lo confirmes. Costo: **$0**.
 
 ```
 Gmail ──IMAP (solo lectura)──► Actions en finanzas-data ──► bancolombia-pending.json ──► app (al sincronizar) ──► bandeja ──► tú confirmas
@@ -42,8 +42,10 @@ queda un aviso con **Revisar** para volver a abrirla.
 
 ## Límites
 
-- GitHub puede retrasar un cron entre 5 y 15 minutos. Con 30 minutos se usan ~1.500 de los 2.000 min/mes gratis de los
-  repos privados; si te quedas corto, cambia el cron a cada hora.
+- El cron pide una ejecución cada 30 minutos, pero GitHub retrasa y omite muchas: entre el 12 y el 23 de diciembre de 2026
+  corrió unas 4 veces al día (mediana de 6 horas entre ejecuciones, máximo 21). Para verlos ya: *Actions → Run workflow*.
+- Cada ejecución dura menos de 1 minuto y se cobra como 1: unos 120 de los 2.000 min/mes gratis de los repos privados
+  (si GitHub cumpliera todas las programadas serían cerca de 1.500).
 - El workflow mira los últimos 7 días de correo (`LOOKBACK_DAYS`); si no corre durante más tiempo, se pierden esos pagos.
 - La app trae el buzón **al sincronizar**, así que necesita abrirse (o estar en segundo plano) para ver los pagos nuevos.
 - Se entienden pagos con QR, compras con tarjeta débito y transferencias. Retiros y dinero recibido se añaden cuando haya un correo

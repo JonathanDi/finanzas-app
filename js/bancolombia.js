@@ -52,6 +52,8 @@ const WHEN = String.raw`(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})\s+a\s+las\s+(\d{1,2}
 const QR_RE = new RegExp(String.raw`pagaste\s+\$\s*([\d.,]+)\s+por\s+c[oó]digo\s+QR\s+desde\s+tu\s+cuenta\s+\*(\d+)\s+a\s+la\s+llave\s+(\S+?)\s+el\s+${WHEN}`, 'i');
 const TRANSFER_RE = new RegExp(String.raw`transferiste\s+\$\s*([\d.,]+)\s+desde\s+tu\s+cuenta\s+\*(\d+)\s+a\s+la\s+cuenta\s+\*(\d+)\s+el\s+${WHEN}`, 'i');
 const IGNORED_RE = /cuenta\s+de\s+un\s+tercero/i;   // aviso de seguridad: no es un movimiento
+// Confirmación de un cambio pedido por ti (clave). Sin "$": un pago con el mismo pie de seguridad no debe ignorarse.
+const KEY_NOTICE_RE = /^[^$]*como\s+nos\s+lo\s+pediste[^$]*clave\s+principal[^$]*$/i;
 const CARD_RE = new RegExp(String.raw`compraste\s+\$\s*([\d.,]+)\s+en\s+(.+?)\s+con\s+tu\s+T\.\s*(Deb|Cred)\s+\*(\d+)\s*,?\s+el\s+${WHEN}`, 'i');
 
 /**
@@ -86,7 +88,7 @@ export function parseBancolombiaEmail(text) {
     return finish({ kind: 'card', instrument: /^cred/i.test(type) ? 'credit' : 'debit', rawAmount, mask, merchant,
       llave: null, d, mo, y, hh, mm, description: merchant });
   }
-  return { ok: false, reason: IGNORED_RE.test(body) ? 'ignored' : 'unrecognized' };
+  return { ok: false, reason: IGNORED_RE.test(body) || KEY_NOTICE_RE.test(body) ? 'ignored' : 'unrecognized' };
 }
 
 function finish({ kind, instrument, rawAmount, mask, destMask = null, merchant, llave, d, mo, y, hh, mm, description }) {

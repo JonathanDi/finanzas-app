@@ -934,6 +934,12 @@ test('parseBancolombiaEmail: pago con QR', () => {
   assertEqual(p.description, 'QR a llave 0011223344');
 });
 
+test('parseBancolombiaEmail: el aviso de cambio de clave se ignora, pero no si trae un monto', () => {
+  const notice = 'Bancolombia: Listo. Actualizamos tu dato, como nos lo pediste en la App el 01/12/2026 a las 10:00. ¿No fuiste tu?, cambia tu clave principal en un cajero.';
+  assertEqual(parseBancolombiaEmail(notice).reason, 'ignored');
+  assertEqual(parseBancolombiaEmail(notice.replace('tu dato', 'tu pago de $5,000.00')).reason, 'unrecognized');
+});
+
 test('parseBancolombiaEmail: compra con tarjeta débito', () => {
   const p = parseBancolombiaEmail(MAIL_CARD);
   assert(p.ok, 'debe reconocerlo');
