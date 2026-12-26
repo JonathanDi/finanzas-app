@@ -296,11 +296,14 @@ senderAuthenticated(authResults, domain?)  // dmarc=pass o dkim=pass del dominio
 mergeInbox(prev, {items, unrecognized}, nowIso, keepDays=30) → {inbox, added, addedUnrecognized, changed}
   // un id antes no reconocido que ahora se entiende pasa a ítem; 'manual' lo bloquea; addedUnrecognized ignora ignored/credit-card/manual
   // ítems de OnTop: id `ontop-<orden>`; varios correos de una orden se unen y manda el estado del más reciente (`failed`)
-inboxToTransactions(inbox, {existingIds, categories, transactions, usd, accountMap}) → {txs, skipped, matched, returned}
+inboxToTransactions(inbox, {existingIds, categories, transactions, usd, accountMap}) → {txs, skipped, matched, returned, adjust}
   // pendientes por confirmar: salta lo existente (incluso borrado) y lo que ya está a mano (mismo tipo, monto y fecha; cada uno tapa un correo)
   // recibido = ingreso (tags 'origen:…'); envío de OnTop = borrador {source:'ontop', type (null = sin banco: hay que elegir), usdCents, feeCents,
   // amount (0 = falta)…} para
   // buildOntopRecord. `sameSend` y `sameArrival` cruzan el correo de OnTop, el de Bancolombia y lo registrado a mano.
+  // Lo anunciado por OnTop y lo que llega varía unos pesos: se cruzan con ≤ 100 (y ≤ 0,5 %) si llegó entre el día anterior y 3 días
+  // después; el par más parecido gana. Mandan los pesos de Bancolombia: el pendiente los toma (`announced` = lo anunciado) y, si el
+  // traslado ya estaba registrado con otro monto, `adjust` trae el aviso para corregirlo.
   // `returned`: envíos ya registrados que OnTop devolvió. Los ítems 'received' y 'ontop' llevan los pesos en `cop`, no en `amount`,
   // para que una versión anterior a la v32 los salte en vez de proponerlos como gasto.
 inboxPathFor(syncPath) → 'bancolombia-pending.json' junto al archivo de datos

@@ -227,10 +227,13 @@ export function inboxItem(parsed, { messageId, receivedAt }) {
  * Envíos de OnTop: borrador {source:'ontop', type:'transfer'|'expense'|null, accountId:'ontop', usdCents, feeCents, amount (0 =
  * falta)…}, que se guarda con buildOntopRecord. Lo tapa un movimiento en dólares tuyo (ver sameSend). Plata recibida en el Banco:
  * la tapa un ingreso o traslado tuyo al Banco, o el envío de OnTop que la originó, registrado o pendiente (ver sameArrival).
+ * Los pesos de un traslado al Banco son los que dice Bancolombia, no los que anunció OnTop: un envío pendiente toma ese monto
+ * (`announced` = lo anunciado, si cambió) y, si el traslado ya estaba registrado con otro, sale en `adjust` para ofrecer corregirlo.
  * `returned`: ids de envíos ya registrados que OnTop devolvió.
  * @param {object} inbox contenido de bancolombia-pending.json
  * @param {{existingIds?:Set<string>, categories?:object[], transactions?:object[], usd?:object[], accountMap?:object}} ctx
- * @returns {{txs:object[], skipped:number, matched:number, returned:string[]}}
+ * @returns {{txs:object[], skipped:number, matched:number, returned:string[],
+ *   adjust:{id:string, moveId:string, cop:number, date:string, description:string}[]}} `adjust[].id` = id del correo de Bancolombia
  */
 export function inboxToTransactions(inbox, { existingIds = new Set(), categories = [], transactions = [], usd = [], accountMap = {} } = {}) {
   const items = Array.isArray(inbox?.items) ? inbox.items : [];
@@ -242,12 +245,14 @@ export function inboxToTransactions(inbox, { existingIds = new Set(), categories
   const sends = moves.filter((m) => !String(m.id).startsWith(mailTxId('ontop-')));   // los que registraste sin el correo de OnTop
   const arrivals = moves.filter((m) => !m.expenseCategoryId && accountOf(m) === 'bank');
   const returned = [];
+  const adjust = [];
   const txs = [];
   let skipped = 0;
   let matched = 0;
   // Primero los envíos de OnTop: un pendiente también tapa la plata que llegó al Banco.
   const rank = (x) => (x?.kind === 'ontop' ? 0 : 1);
   const ordered = [...items].sort((a, b) => rank(a) - rank(b) || String(a?.date).localeCompare(String(b?.date)) || String(a?.time).localeCompare(String(b?.time)));
+  let landed = null;   // correo recibido → traslado de OnTop del que es la llegada
   for (const raw of ordered) {
     if (raw?.kind === 'ontop') {
       const id = mailTxId(raw.id);
@@ -256,7 +261,7 @@ export function inboxToTransactions(inbox, { existingIds = new Set(), categories
       if (take(sends, (m) => sameSend(raw, m), raw.date)) { matched++; continue; }
       const draft = ontopDraft(raw, id);
       txs.push(draft);
-      if (draft.type !== TX.EXPENSE && draft.amount) arrivals.push({ id, cop: draft.amount, date: draft.date });
+      if (draft.type !== TX.EXPENSE && draft.amount) arrivals.push({ id, cop: draft.amount, date: draft.date, draft });
       continue;
     }
     const it = raw?.kind === 'received' ? { ...raw, amount: raw.cop } : raw;
@@ -266,15 +271,24 @@ export function inboxToTransactions(inbox, { existingIds = new Set(), categories
     const r = emailToTransaction({ ok: true, ...it }, { messageId: it.id, categories, transactions: history, accountMap });
     if (!r.ok) { skipped++; continue; }
     const received = it.kind === 'received';
-    if (received && take(arrivals, (m) => sameArrival(r.tx, m), r.tx.date)) { matched++; continue; }
+    landed ||= pairArrivals(items.filter((x) => x?.kind === 'received' && Number.isInteger(x.cop) && DATE_RE.test(String(x.date)) && !existingIds.has(mailTxId(x.id))), arrivals);
+    const send = received && landed.get(it.id);
+    if (send) {
+      matched++;
+      if (Math.abs(send.cop - it.amount) <= 1) continue;   // solo es el redondeo de los centavos
+      if (send.draft) Object.assign(send.draft, { amount: it.amount, announced: send.cop });
+      else adjust.push({ id: r.tx.id, moveId: send.id, cop: it.amount, date: r.tx.date, description: r.tx.description });
+      continue;
+    }
     const same = (t) => (received && t.type === TX.TRANSFER ? t.toAccountId === 'bank' : t.type === r.tx.type && accountOf(t) === 'bank');
-    if (take(manual, (t) => same(t) && t.amount === r.tx.amount && t.date === r.tx.date, r.tx.date)) { matched++; continue; }
+    if (take(manual, (t) => same(t) && t.amount === r.tx.amount && t.date === r.tx.date, r.tx.date)
+      || (received && take(manual, (t) => same(t) && t.date === r.tx.date && closeCop(t.amount, r.tx.amount), r.tx.date))) { matched++; continue; }
     txs.push(r.tx);
     history.push(r.tx);
     existingIds.add(r.tx.id);
   }
   txs.sort((a, b) => a.date.localeCompare(b.date));
-  return { txs, skipped, matched, returned };
+  return { txs, skipped, matched, returned, adjust };
 }
 
 const dayGap = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
@@ -287,17 +301,42 @@ function take(list, test, date) {
 }
 
 /**
+ * Lo que llega al Banco puede variar unos pesos frente a lo que anunció OnTop. Hasta 100, y nunca más del 0,5 %: en un monto
+ * pequeño, 100 pesos ya es otra plata.
+ */
+const ARRIVAL_TOLERANCE = 100;
+const closeCop = (a, b) => Math.abs(a - b) <= Math.max(1, Math.min(ARRIVAL_TOLERANCE, b * 0.005));
+
+/** Empareja cada correo recibido con su traslado: primero los montos más parecidos y luego las fechas; cada uno se usa una vez. */
+function pairArrivals(received, arrivals) {
+  const pairs = received.flatMap((it) => arrivals.filter((m) => sameArrival({ amount: it.cop, date: it.date }, m)).map((m) => ({ it, m })));
+  const diff = ({ it, m }) => Math.abs(m.cop - it.cop);
+  pairs.sort((a, b) => diff(a) - diff(b) || dayGap(a.it.date, a.m.date) - dayGap(b.it.date, b.m.date));
+  const out = new Map();
+  const used = new Set();
+  for (const { it, m } of pairs) if (!out.has(it.id) && !used.has(m)) { out.set(it.id, m); used.add(m); }
+  return out;
+}
+
+/**
  * ¿El movimiento en dólares `m` es este envío de OnTop? Mismos pesos (±1) con ≤ 5 días de diferencia, o mismos dólares con
  * ≤ 3 días (si se conocen los pesos de los dos, que no difieran más de 5 %: a mano se suelen estimar con la TRM).
  */
 export const sameSend = (item, m) => {
   const gap = dayGap(item.date, m.date);
   const diff = item.cop > 0 && m.cop > 0 ? Math.abs(m.cop - item.cop) : null;
-  return (gap <= 5 && diff !== null && diff <= 1) || (gap <= 3 && m.cents === item.usdCents && (diff === null || diff <= item.cop * 0.05));
+  // Pesos casi iguales (anotaste los que llegaron): además los dólares deben ser parecidos.
+  const near = diff !== null && gap <= 3 && closeCop(m.cop, item.cop) && Math.abs(m.cents - item.usdCents) <= item.usdCents * 0.05;
+  return (gap <= 5 && diff !== null && diff <= 1) || near || (gap <= 3 && m.cents === item.usdCents && (diff === null || diff <= item.cop * 0.05));
 };
 
-/** ¿La plata recibida en el Banco (`tx`) es la llegada del traslado de OnTop `m`? Mismos pesos ±1, con ≤ 5 días de diferencia. */
-export const sameArrival = (tx, m) => m.cop > 0 && Math.abs(m.cop - tx.amount) <= 1 && dayGap(tx.date, m.date) <= 5;
+/** ¿La plata recibida en el Banco (`tx`) es la llegada del traslado de OnTop `m`? Mismos pesos ±1 con
+ * ≤ 5 días de diferencia, o casi iguales (closeCop) si llegó entre el día anterior y 3 días después del envío. */
+export const sameArrival = (tx, m) => {
+  if (!(m.cop > 0)) return false;
+  const days = (Date.parse(tx.date) - Date.parse(m.date)) / 86400000;
+  return (Math.abs(m.cop - tx.amount) <= 1 && Math.abs(days) <= 5) || (closeCop(m.cop, tx.amount) && days >= -1 && days <= 3);
+};
 
 /**
  * Borrador de un envío de OnTop: traslado al Banco si va a Bancolombia; a otro banco (puede ser de otra persona), gasto.

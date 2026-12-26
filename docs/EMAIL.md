@@ -43,6 +43,8 @@ Banco, registrado o pendiente: mismos pesos (±1) con hasta 5 días de diferenci
 - De OnTop sale exactamente lo enviado; la comisión va incluida y se registra como gasto en *Comisiones OnTop*. Si el correo no trae los
   pesos, los escribes al confirmar.
 - Cada tarjeta trae *Cuenta para*: si el pago es de otro mes, elígelo ahí; la fecha sigue siendo la del correo.
+- El monto de un traslado al Banco es el que dice Bancolombia, que puede variar unos pesos frente al que anuncia OnTop. Si ya lo
+  habías registrado con otro monto, la bandeja ofrece ajustarlo.
 - Si OnTop avisa que el envío falló, el pendiente desaparece. Si ya lo habías registrado, la bandeja ofrece quitarlo.
 - No se propone si ya registraste a mano ese envío: mismos dólares con hasta 3 días de diferencia, o mismos pesos (±1) con hasta 5.
 - Los demás correos de OnTop (seguridad, publicidad, soporte) se ignoran y no quedan anotados. Solo hay alarma si uno trae

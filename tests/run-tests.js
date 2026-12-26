@@ -1183,8 +1183,8 @@ test('inboxToTransactions: crea lo nuevo, salta lo existente, lo borrado, lo inv
   // Reimportar: lo que ya existe (incluso borrado por el usuario) no se vuelve a crear.
   const again = inboxToTransactions(inbox, { categories: fx.categories, existingIds: new Set(['mail:a1', 'mail:a2']) });
   assertEqual(again.txs.length, 0);
-  assertDeep(inboxToTransactions({}, {}), { txs: [], skipped: 0, matched: 0, returned: [] });
-  assertDeep(inboxToTransactions({ items: 'no' }, {}), { txs: [], skipped: 0, matched: 0, returned: [] });
+  assertDeep(inboxToTransactions({}, {}), { txs: [], skipped: 0, matched: 0, returned: [], adjust: [] });
+  assertDeep(inboxToTransactions({ items: 'no' }, {}), { txs: [], skipped: 0, matched: 0, returned: [], adjust: [] });
 });
 
 test('inboxToTransactions: dos pagos a la misma llave en una tanda comparten categoría aprendida del historial', () => {
@@ -1388,7 +1388,7 @@ test('plata recibida: no se propone si ya está registrada como ingreso, traslad
   assertEqual(run({ transactions: [tx({ accountId: 'nequi' })] }), 1, 'ingreso en otra cuenta');
   const conv = (p) => createUsdMove({ kind: 'convert', cents: 10000, cop: 343001, date: '2026-12-23', ...p });
   assertEqual(run({ usd: [conv({})] }), 0, 'conversión ±1 peso, 3 días antes');
-  assertEqual(run({ usd: [conv({ cop: 343002 })] }), 1, 'otro monto');
+  assertEqual(run({ usd: [conv({ cop: 343101 })] }), 1, 'otro monto');
   assertEqual(run({ usd: [conv({ date: '2026-12-15' })] }), 1, 'otra fecha');
   assertEqual(run({ usd: [conv({ accountId: 'nequi' })] }), 1, 'llegó a Nequi');
   assertEqual(run({ usd: [conv({ deleted: true })] }), 1, 'borrada');
@@ -1503,6 +1503,37 @@ test('envíos de OnTop: no duplican lo registrado a mano ni la plata que llega a
   assertDeep(run([receivedItem(), { ...send, failed: true }]).txs.map((t) => t.id), ['mail:r1'], 'uno fallido no tapa nada');
   assertDeep(run([{ ...send, failed: true }], registered).returned, ['mail:ontop-1111111'], 'registrado y devuelto: se avisa');
   assertDeep(run([{ ...send, failed: true }], { existingIds: registered.existingIds }).returned, [], 'ya quitado');
+});
+
+test('traslado de OnTop: al Banco llegan unos pesos menos que los anunciados', () => {
+  const send = { ...ontop(ontopMail()).item, cop: 343000 };
+  const got = (cop, p = {}) => ({ ...receivedItem(p.id || 'r1'), cop, date: '2026-12-24', ...p });
+  const run = (items, ctx = {}) => { const r = inboxToTransactions({ items }, { categories: fx.categories, ...ctx }); return { txs: r.txs.map((t) => [t.id, t.amount]), adjust: r.adjust.map((a) => [a.id, a.moveId, a.cop]), all: r }; };
+  const S = 'mail:ontop-1111111';
+  // Los dos pendientes: un solo traslado, con lo que llegó.
+  const both = run([got(342988), send]);
+  assertDeep([both.txs, both.adjust, both.all.txs[0].announced], [[[S, 342988]], [], 343000]);
+  assertEqual(run([got(342999), send]).all.txs[0].announced, undefined, 'el redondeo no se anuncia');
+  // Fuera de rango: es otra plata.
+  assertEqual(run([got(342899), send]).txs.length, 2, 'más de 100 pesos');
+  assertEqual(run([got(342988, { date: '2026-12-28' }), send]).txs.length, 2, 'más de 3 días');
+  assertEqual(run([got(342988, { date: '2026-12-22' }), send]).txs.length, 2, 'llegó antes del envío');
+  assertEqual(run([got(5060), { ...send, cop: 5000 }]).txs.length, 2, 'monto pequeño: 60 pesos es otra plata');
+  // Un ingreso ajeno parecido no le quita el puesto al verdadero, sin importar el orden.
+  const other = got(342950, { id: 'r2' });
+  for (const items of [[other, got(342988), send], [got(342988), other, send]]) assertDeep(run(items).txs.sort(), [['mail:r2', 342950], [S, 342988]].sort());
+  // Ya registrado: se ofrece ajustar una vez; ajustado o descartado, no vuelve.
+  const move = (p) => createUsdMove({ id: S, kind: 'convert', cents: 10000, cop: 343000, date: '2026-12-24', ...p });
+  const ids = (...x) => ({ existingIds: new Set([S, ...x]) });
+  assertDeep([run([got(342988), send], { usd: [move()], ...ids() }).txs, run([got(342988), send], { usd: [move()], ...ids() }).adjust], [[], [['mail:r1', S, 342988]]]);
+  assertDeep(run([got(342988), send], { usd: [move({ cop: 342988 })], ...ids() }).adjust, [], 'ajustado');
+  assertDeep(run([got(342988), send], { usd: [move()], ...ids('mail:r1') }).adjust, [], 'dejado como está');
+  // Registrado a mano (sin el correo): con lo que llegó o con lo anunciado.
+  assertDeep([run([got(342988), send], { usd: [move({ id: 'm', cop: 342988 })] }).txs, run([got(342988), send], { usd: [move({ id: 'm', cop: 342988 })] }).adjust], [[], []]);
+  assertDeep(run([got(342988), send], { usd: [move({ id: 'm' })] }).adjust, [['mail:r1', 'm', 342988]]);
+  assertEqual(run([send], { usd: [move({ id: 'm', cop: 342950, cents: 5000 })] }).txs.length, 1, 'pesos parecidos, dólares muy distintos');
+  const income = (amount, date = '2026-12-24') => ({ transactions: [createTransaction({ type: 'income', amount, date, accountId: 'bank' })] });
+  assertDeep([run([got(342988)], income(343000)).txs.length, run([got(342988)], income(343000, '2026-12-23')).txs.length], [0, 1], 'ingreso a mano: solo el mismo día');
 });
 
 run();

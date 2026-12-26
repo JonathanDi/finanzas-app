@@ -4,7 +4,7 @@
 
 import * as store from '../store.js';
 import { inboxToTransactions, sameArrival, sameSend } from '../bancolombia.js';
-import { TX, USD, ACCOUNTS, ONTOP, accountName, buildOntopRecord, feeCopFor, parseUsdCents, gmfAmount, gmfApplies } from '../model.js';
+import { TX, USD, ACCOUNTS, ONTOP, accountName, createTransaction, buildOntopRecord, feeCopFor, parseUsdCents, gmfAmount, gmfApplies } from '../model.js';
 import { esc, money, usd, usdPlain, fxRate, dateLabel } from '../format.js';
 import { effectiveRate } from '../trm.js';
 import { saveMove, removeMove } from './usd.js';
@@ -19,7 +19,8 @@ const isReceived = (tx) => tx.type === TX.INCOME;
 
 /**
  * Pendientes de confirmar (borradores sin guardar), del más antiguo al más reciente. Un envío de OnTop que ya habías
- * registrado y fue devuelto llega como `{returned:true, move}`.
+ * registrado y fue devuelto llega como `{returned:true, move}`; un traslado registrado con otros pesos que los que llegaron, como
+ * `{adjust:true, move, cop}`.
  */
 export async function pendingMail(data) {
   const inbox = data.settings?.mailInbox;
@@ -33,7 +34,12 @@ export async function pendingMail(data) {
     usd: data.usd,
     accountMap: data.settings?.mailAccountMap || {},
   });
-  return [...r.returned.map((id) => ({ id, returned: true, move: data.usd.find((m) => m.id === id) })), ...r.txs];
+  const move = (id) => data.usd.find((m) => m.id === id);
+  return [
+    ...r.returned.map((id) => ({ id, returned: true, move: move(id) })),
+    ...r.adjust.filter((a) => !r.returned.includes(a.moveId)).map((a) => ({ ...a, adjust: true, move: move(a.moveId) })),
+    ...r.txs,
+  ];
 }
 
 /** Categorías del tipo, las más usadas primero (igual que en "Nuevo movimiento"). */
@@ -65,8 +71,22 @@ function returnedCard({ id, move }) {
   </li>`;
 }
 
+/** El traslado ya está registrado, pero Bancolombia dice que llegaron otros pesos. */
+function adjustCard({ id, move, cop, date, description }) {
+  return `<li class="mail-item" data-id="${esc(id)}">
+    <div class="mail-top"><span class="mail-date">${esc(dateLabel(date))} · Recibido en Bancolombia</span><strong class="mail-amt">${esc(money(cop))}</strong></div>
+    <p>«${esc(description)}» parece ser la llegada de tu traslado «${esc(move.description || 'desde OnTop')}» del ${esc(dateLabel(move.date))}, que registraste por ${esc(money(move.cop))}.</p>
+    <p class="hint">Al ajustarlo, el saldo del Banco queda con lo que realmente llegó. No suma como ingreso.</p>
+    <div class="btn-row end"><button type="button" class="btn ghost small" data-keep>Dejar como está</button>
+      <button type="button" class="btn primary small" data-adjust>Ajustar a ${esc(money(cop))}</button></div>
+  </li>`;
+}
+
+const isNotice = (t) => Boolean(t?.returned || t?.adjust);   // avisos sobre algo ya registrado: "Registrar todos" no los toca
+
 function card(tx, data) {
   if (tx.returned) return returnedCard(tx);
+  if (tx.adjust) return adjustCard(tx);
   const isTransfer = tx.type === TX.TRANSFER && tx.source !== 'ontop';
   const fromOntop = tx.source === 'ontop';
   const asks = fromOntop || isReceived(tx);   // se puede cambiar qué fue
@@ -113,7 +133,7 @@ export function openMailInbox({ data, drafts }) {
     <ul class="mail-list">${drafts.map((t) => card(t, data)).join('')}</ul>
     <div class="btn-row end sheet-actions">
       <button type="button" class="btn" data-close>Después</button>
-      ${drafts.some((t) => !t.returned) ? '<button type="button" class="btn primary grow" data-all>Registrar todos</button>' : ''}
+      ${drafts.some((t) => !isNotice(t)) ? '<button type="button" class="btn primary grow" data-all>Registrar todos</button>' : ''}
     </div>`);
 
   const monthFields = new Map();   // id → campos "Cuenta para" de la tarjeta
@@ -158,6 +178,7 @@ export function openMailInbox({ data, drafts }) {
     const cop = parseMoney(li.querySelector('[name="cop"]').value);
     li.querySelector('[data-cop-label]').textContent = what === 'expense' ? 'Valor en pesos (cuenta en el presupuesto)' : !what ? 'Valor en pesos' : `Pesos que llegan a ${accountName(what)}`;
     hint.textContent = [
+      tx.announced && cop === tx.amount ? `Es lo que llegó según Bancolombia; OnTop anunció ${money(tx.announced)}.` : '',
       tx.feeCents ? `Comisión de OnTop: ${usd(tx.feeCents)}, incluida en lo enviado.` : '',
       cop ? `Tasa: ${fxRate(cop / net)}.` : `El correo no trae los pesos: escríbelos.${rate ? ` A la tasa de hoy serían ${money(net * rate)}.` : ''}`,
     ].filter(Boolean).join(' ');
@@ -200,7 +221,7 @@ export function openMailInbox({ data, drafts }) {
   const dropTwin = (move, source) => {
     for (const [id, t] of left) {
       // Solo entre fuentes distintas: dos envíos de OnTop iguales son dos envíos.
-      const twin = t.returned ? false
+      const twin = isNotice(t) ? false
         : t.source === 'ontop' ? source !== 'ontop' && sameSend({ usdCents: t.usdCents, cop: t.amount, date: t.date }, move)
           : source === 'ontop' && isReceived(t) && move.kind === USD.CONVERT && move.accountId === 'bank' && sameArrival(t, move);
       if (twin) { drop(root.querySelector(`.mail-item[data-id="${CSS.escape(id)}"]`)); return; }
@@ -248,16 +269,27 @@ export function openMailInbox({ data, drafts }) {
       await removeMove(move);
       drop(li);
       finish();
+    } else if (e.target.closest('[data-adjust]') && li) {
+      const { move, cop } = left.get(li.dataset.id);
+      try { await saveMove({ ...move, cop }); } catch { toast('No se pudo ajustar. Intenta de nuevo.'); return; }
+      drop(li);
+      finish();
+    } else if (e.target.closest('[data-keep]') && li) {
+      const { id, cop, date, description } = left.get(li.dataset.id);
+      // Tumba del correo recibido: no se vuelve a preguntar, tampoco en otros dispositivos.
+      await store.put('transactions', createTransaction({ id, type: TX.INCOME, amount: cop, date, accountId: 'bank', categoryId: 'otros-ingresos', description, deleted: true }));
+      drop(li);
+      finish();
     } else if (e.target.closest('[data-skip]') && li) {
       const ok = await confirmDialog({ title: '¿Descartar este movimiento?', message: 'No se registrará en la app y no volverá a aparecer.', ok: 'Descartar', danger: true });
       if (!ok) return;
-      const { source, usdCents, feeCents, ...tx } = left.get(li.dataset.id);
+      const { source, usdCents, feeCents, announced, ...tx } = left.get(li.dataset.id);
       // Tumba: así no reaparece, tampoco en otros dispositivos. (La de un envío de OnTop va sin sus dólares: no es un movimiento en pesos.)
       await store.put('transactions', { ...tx, type: tx.type || TX.EXPENSE, accountId: source === 'ontop' ? null : tx.accountId, deleted: true });
       drop(li);
       finish();
     } else if (e.target.closest('[data-all]')) {
-      const items = [...root.querySelectorAll('.mail-item')].filter((item) => !left.get(item.dataset.id)?.returned);
+      const items = [...root.querySelectorAll('.mail-item')].filter((item) => !isNotice(left.get(item.dataset.id)));
       let incomplete = 0;
       try {
         for (const item of items) if (item.isConnected && !await register(item)) incomplete++;
