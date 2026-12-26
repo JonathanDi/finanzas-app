@@ -7,7 +7,7 @@ import * as sync from '../sync.js';
 import { getTrm, effectiveRate } from '../trm.js';
 import { loadDemo, clearDemo, hasDemo } from '../demo.js';
 import { computeAlerts } from '../alerts.js';
-import { LOAN, LOAN_CATEGORY, TX, ACCOUNTS } from '../model.js';
+import { LOAN, LOAN_CATEGORY, TX, ACCOUNTS, usdTransferRows, budgetMonthOf } from '../model.js';
 import { esc, money, moneyShort, pct, dateLabel, usd } from '../format.js';
 import { viewHead, emptyState, meter, statusTag, catIcon, txItem, readLocal, writeLocal, confirmDialog, toast, CHEVRON } from './components.js';
 import { cumulativeChart, donutChart } from './charts.js';
@@ -24,7 +24,7 @@ const open = { pending: false, alerts: false, cats: false };
 
 export function summarize(ctx, month = ctx.month) {
   return monthSummary({
-    transactions: ctx.transactions, budgets: ctx.budgets, categories: ctx.categories,
+    transactions: ctx.transactions, budgets: ctx.budgets, planned: ctx.planned, categories: ctx.categories,
     month, today: ctx.today, warnPct: (Number(ctx.settings.warnPct) || 80) / 100, loans: ctx.loans,
   });
 }
@@ -43,7 +43,7 @@ export function render(el, ctx) {
       if (t.value !== before && document.body.dataset.route === '/') ctx.refresh();
     });
   }
-  if (!ctx.transactions.length && !ctx.budgets.length && !ctx.loans.length) {
+  if (!ctx.transactions.length && !ctx.budgets.length && !ctx.planned.length && !ctx.loans.length) {
     el.innerHTML = onboarding();
     el.querySelector('[data-import]').addEventListener('click', () => pickAndImport());
     el.querySelector('[data-first]').addEventListener('click', () => ctx.quickAdd());
@@ -133,7 +133,7 @@ function onboarding() {
 }
 
 function mailBanner(n) {
-  return `<div class="demo-banner mail-banner" role="status"><span><strong>${n} ${n === 1 ? 'pago detectado' : 'pagos detectados'}</strong> en Bancolombia por registrar.</span>
+  return `<div class="demo-banner mail-banner" role="status"><span><strong>${n} ${n === 1 ? 'movimiento detectado' : 'movimientos detectados'}</strong> en tu correo por revisar.</span>
     <button type="button" class="btn small primary" data-review-mail>Revisar</button></div>`;
 }
 
@@ -405,8 +405,9 @@ function chartCards(s) {
 }
 
 function recentCard(ctx) {
-  const recent = ctx.transactions
-    .filter((t) => t.date.startsWith(ctx.month))
+  const recent = [...ctx.transactions, ...usdTransferRows(ctx.usd)]
+    // Lo pagado este mes aunque cuente para otro, y lo que cuenta para este aunque se pagara antes.
+    .filter((t) => t.date.startsWith(ctx.month) || budgetMonthOf(t) === ctx.month)
     .sort((a, b) => b.date.localeCompare(a.date) || String(b.createdAt).localeCompare(String(a.createdAt)))
     .slice(0, RECENT);
   return `<section class="card" aria-labelledby="recent-title">

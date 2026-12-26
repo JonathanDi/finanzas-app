@@ -481,7 +481,9 @@ body.privacy .money-input:not(:focus) { -webkit-text-security: disc; text-securi
   font-size: .8125rem; font-weight: 600; color: var(--muted); text-transform: capitalize;
   background: var(--bg);
 }
-.day-head .num { text-transform: none; }
+.day-head .num, .elsewhere .day-head { text-transform: none; }
+.elsewhere .day-head { position: static; }
+.elsewhere .hint { padding: 8px 4px 0; }
 
 .filters { display: grid; gap: 8px; margin-bottom: 12px; }
 .search-box { position: relative; display: block; }
@@ -507,6 +509,8 @@ body.privacy .money-input:not(:focus) { -webkit-text-security: disc; text-securi
 
 /* ---------- Formularios ---------- */
 .field { display: grid; gap: 6px; min-width: 0; }
+.field.inline { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; }
+.month-fields { display: grid; gap: 8px; min-width: 0; }
 .field > span, .field-label { font-size: .8125rem; color: var(--ink-2); font-weight: 500; }
 /* ≥16px en todos los campos: iOS no hace zoom al enfocarlos */
 input, select, textarea { font-size: 16px; }
@@ -717,9 +721,15 @@ table.table { width: 100%; border-collapse: collapse; font-size: .875rem; }
 .b-usage { grid-column: 2 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; }
 .b-usage .meter { flex: 1 1 auto; }
 .b-usage .small { flex: none; }
+.b-usage .b-once { flex: 1 0 100%; }
+.b-usage:has(.b-once) { flex-wrap: wrap; gap: 4px 12px; }
+.once-card .hint { margin-top: 8px; }
+.kv.sub dt { padding-left: 12px; }
 .plan-card .hint { margin-top: 4px; }
 @media (min-width: 1024px) {
-  .plan-card { order: 2; position: sticky; top: calc(var(--topbar-h) + 24px); }
+  /* Izquierda: Solo este mes y Por categoría; derecha: Plan del mes (acompaña al desplazarse). */
+  .dash > .once-card, .dash > .once-card + .card { grid-column: 1 / span 8; }
+  .dash > .plan-card { grid-column: 9 / span 4; grid-row: 1 / span 2; position: sticky; top: calc(var(--topbar-h) + 24px); }
   .b-row { grid-template-columns: 36px minmax(0, 1fr) 160px; }
   .b-row .money-input { width: 160px; }
 }
@@ -907,10 +917,21 @@ body { font-variant-numeric: tabular-nums; }
 .acct-pair .arrow { padding-bottom: 12px; color: var(--muted); }
 .tx-amt.transfer { color: var(--muted); }
 
-/* ---------- Bandeja de pagos detectados (Bancolombia) ---------- */
+/* ---------- Nuevo movimiento con OnTop ---------- */
+/* Las cuatro cuentas caben en una fila en un celular de 390 px. */
+.acct-chips, .to-chips { gap: 6px; }
+.acct-chips .chip, .to-chips .chip { padding-inline: 8px; gap: 4px; }
+.usd-amount { display: grid; gap: 4px; text-align: center; }
+.usd-amount .hint.bad { color: var(--danger-ink); }
+.ontop-box details summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--accent-ink); font-size: .9375rem; }
+.ontop-box details summary::before { content: '+'; width: 1.25em; font-weight: 700; }
+.ontop-box details[open] summary::before { content: '−'; }
+
+/* ---------- Bandeja de movimientos detectados en el correo ---------- */
 .mail-banner { background: var(--accent-soft); }
 .mail-list { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 12px; }
 .mail-item { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 12px; display: grid; gap: 8px; background: var(--surface); }
 .mail-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .mail-date { color: var(--muted); font-size: .875rem; }
 .mail-amt { font-size: 1.125rem; }
+.mail-item .errors:empty { display: none; }

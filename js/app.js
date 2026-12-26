@@ -8,7 +8,7 @@ import { destroyCharts } from './ui/charts.js';
 import { openQuickAdd } from './ui/quickadd.js';
 import { openMailInbox, pendingMail } from './ui/mailinbox.js';
 import { toast, monthNav, readLocal, writeLocal, flushPendingSaves } from './ui/components.js';
-import { applyRecurring } from './recurring.js';
+import { applyRecurring, coveredRecurring } from './recurring.js';
 import { openStorageSheet, backupIsStale, lastExportAt } from './ui/storage.js';
 import * as home from './ui/home.js';
 import * as transactions from './ui/transactions.js';
@@ -45,6 +45,8 @@ const usesMonth = (path, params) => path === '/' || path === '/movimientos' || p
 // Ajustes que cambian solos (sync) y no deben redibujar la vista.
 const QUIET_SETTINGS = new Set(['lastSyncAt', 'lastPushAt', 'seeded']);
 
+const MONTHS_AHEAD = 12;   // hasta dónde se puede planificar (y ver lo pagado por adelantado)
+
 const viewEl = document.getElementById('view');
 const desktopMq = matchMedia('(min-width: 1024px)');
 const darkMq = matchMedia('(prefers-color-scheme: dark)');
@@ -72,13 +74,14 @@ function parseHash() {
 }
 
 async function loadData() {
-  const [txs, allCats, budgets, wishes, loanList, usdMoves, cfg] = await Promise.all([
+  const [txs, allCats, budgets, wishes, loanList, usdMoves, planned, cfg] = await Promise.all([
     store.getAll('transactions'),
     store.getAll('categories', { includeDeleted: true }),
     store.getAll('budgets'),
     store.getAll('wishlist'),
     store.getAll('loans'),
     store.getAll('usd'),
+    store.getAll('planned'),
     store.getSettings(),
   ]);
   const categories = allCats.filter((c) => !c.deleted).sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
@@ -90,6 +93,7 @@ async function loadData() {
     wishlist: wishes,
     loans: loanList,
     usd: usdMoves,
+    planned,
     settings: cfg,
   };
   state.data.mailPending = await pendingMail(state.data);
@@ -121,7 +125,7 @@ function context(params) {
     ...state.data,
     month: state.month,
     thisMonth: monthKey(today),
-    maxMonth: addMonths(monthKey(today), 1),
+    maxMonth: addMonths(monthKey(today), MONTHS_AHEAD),
     today,
     params,
     isDesktop: desktopMq.matches,
@@ -205,13 +209,13 @@ function applyTheme(theme) {
 
 /* ---------- Movimientos recurrentes ---------- */
 
-/** Registra las repeticiones mensuales que ya tocan (idempotente; ver js/recurring.js). */
+/** Registra las repeticiones mensuales que ya tocan y quita las que ya se pagaron a mano (idempotente; ver js/recurring.js). */
 async function registerRecurring() {
   try {
     const templates = await store.getSetting('templates', []);
     if (!Array.isArray(templates) || !templates.length) return 0;
     return await applyRecurring({
-      templates, today: todayStr(),
+      templates, today: todayStr(), covered: coveredRecurring(await store.getAll('transactions')),
       getTx: (id) => store.get('transactions', id),
       putTx: (tx) => store.put('transactions', tx, { updatedAt: tx.updatedAt }),
     });
@@ -308,6 +312,7 @@ function bindGlobalEvents() {
       if (tx?.usdMoveId) dollars.openLinked(tx.usdMoveId, state.data);
       else if (tx?.usdCents > 0) dollars.openReceipt({ data: state.data, tx });
       else if (tx) quickAdd({ tx });
+      else dollars.openLinked(edit.dataset.editTx, state.data);   // traslado con OnTop (vive en el store 'usd')
       return;
     }
     const step = e.target.closest('[data-month-step]');
@@ -328,11 +333,14 @@ function bindGlobalEvents() {
   // escribe) no se redibuja: en el celular reemplazar el campo cierra el teclado. Los datos se
   // recargan igual y la vista se redibuja al salir del campo.
   let pending = null;
+  let recheck = false;   // cambiaron movimientos o llegó algo del sync: puede que un pago cubra (o descubra) un recurrente
   let renderDeferred = false;
   store.subscribe((evt) => {
     if (evt.store === 'meta' && QUIET_SETTINGS.has(evt.key)) return;
+    if (evt.store === 'transactions' || evt.source === 'sync') recheck = true;
     clearTimeout(pending);
     pending = setTimeout(async () => {
+      if (recheck) { recheck = false; await registerRecurring(); }
       await loadData();
       if (isEditingView()) { renderDeferred = true; return; }
       render();

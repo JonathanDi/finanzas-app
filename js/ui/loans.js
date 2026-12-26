@@ -2,7 +2,7 @@
 // Recibir o prestar el dinero NO es un movimiento; solo los pagos/abonos lo son (ver model.js).
 
 import * as store from '../store.js';
-import { LOAN, LOAN_CATEGORY, TX, ACCOUNTS, accountOf, createLoan, validateLoan, todayStr } from '../model.js';
+import { LOAN, LOAN_CATEGORY, TX, ACCOUNTS, accountOf, createLoan, validateLoan, todayStr, monthKey } from '../model.js';
 import { loanStatus, loansSummary } from '../analytics.js';
 import { esc, money, moneyShort, pct, dateLabel, monthLabel, addMonths } from '../format.js';
 import {
@@ -30,8 +30,7 @@ function dueText(days) {
 
 /** Monto sugerido para el próximo pago: lo que falta de la cuota del mes, la cuota o el saldo. */
 function suggestedPayment(l) {
-  if (l.installmentPendingThisMonth > 0) return l.installmentPendingThisMonth;
-  return Math.min(l.installmentAmount || l.balance, l.balance);
+  return l.nextDueAmount;
 }
 
 export function render(el, ctx) {
@@ -90,7 +89,9 @@ function loanSection(title, list, ctx) {
 /** Mes en que terminaría de pagarse con la cuota actual (null si no hay cuota fija). */
 function endMonthText(l, ctx) {
   if (!l.estimatedPaymentsLeft || l.balance <= 0) return '';
-  const m = addMonths(ctx.thisMonth, l.installmentPendingThisMonth > 0 ? l.estimatedPaymentsLeft - 1 : l.estimatedPaymentsLeft);
+  // Con día de pago se cuenta desde la próxima cuota (salta las pagadas por adelantado); sin él, desde este mes.
+  const m = l.paymentDay && l.nextDueDate ? addMonths(monthKey(l.nextDueDate), l.estimatedPaymentsLeft - 1)
+    : addMonths(ctx.thisMonth, l.installmentPendingThisMonth > 0 ? l.estimatedPaymentsLeft - 1 : l.estimatedPaymentsLeft);
   return ` · terminas de pagarlo en ${monthLabel(m)}`;
 }
 

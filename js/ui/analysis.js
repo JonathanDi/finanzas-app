@@ -14,7 +14,7 @@ export function render(el, ctx) {
   const trend = monthlyTrend({ transactions: ctx.transactions, endMonth: ctx.month, months: MONTHS });
   const matrix = categoryMonthlyMatrix({ transactions: ctx.transactions, categories: ctx.categories, endMonth: ctx.month, months: MONTHS });
   const weekdays = weekdayPattern({ transactions: ctx.transactions, month: ctx.month });
-  const daily = dailySeries({ transactions: ctx.transactions, budgets: ctx.budgets, month: ctx.month });
+  const daily = dailySeries({ transactions: ctx.transactions, budgets: ctx.budgets, planned: ctx.planned, month: ctx.month });
   const fees = usdFeesMonthly({ moves: ctx.usd, transactions: ctx.transactions, endMonth: ctx.month, months: MONTHS });
   const hasTrend = trend.some((m) => m.income || m.expense);
   const liquid = liquidity({ transactions: ctx.transactions, usd: ctx.usd, loans: ctx.loans, openings: openingsFromSettings(ctx.settings), today: ctx.today });

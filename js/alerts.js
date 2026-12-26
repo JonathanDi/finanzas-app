@@ -1,9 +1,9 @@
 // Motor de reglas de alertas. Funciones puras: recibe el resumen del mes (analytics.monthSummary)
 // y devuelve alertas concretas y accionables. Ver contrato en ARCHITECTURE.md.
 
-import { TX, LOAN, DEFAULT_SETTINGS, monthKey } from './model.js';
+import { TX, LOAN, DEFAULT_SETTINGS, monthKey, budgetMonthOf } from './model.js';
 import { money, moneyShort, pct, monthLabel, dateLabel, daysInMonth } from './format.js';
-import { previousMonth, wishPlan } from './analytics.js';
+import { previousMonth, wishPlan, budgetDayOf } from './analytics.js';
 
 const LEVEL_ORDER = { danger: 0, warning: 1, info: 2, success: 3 };
 const MAX_ALERTS = 12;
@@ -116,7 +116,7 @@ function categoryAlerts({ s, warnPct }) {
         message: `A este ritmo cerrarás en ${money(c.projected)} (presupuesto ${money(c.budget)}). `
           + `Para cerrar en presupuesto gasta máx. ${money(perDay)}/día en esta categoría.`,
       });
-    } else if (!c.fixed && c.pct !== null && c.pct >= warnPct) {
+    } else if (!c.fixed && !c.onceOnly && c.pct !== null && c.pct >= warnPct) {
       out.push({
         id: `near:${key}`, level: 'warning', icon: '⚠️', categoryId: c.categoryId, action,
         title: `${c.name}: ya usaste ${pct(c.pct)}`,
@@ -190,7 +190,7 @@ function largeExpenseAlerts({ s, txs, largeMultiplier, largeMin }) {
   const expenses = txs.filter((tx) => tx.type === TX.EXPENSE);
   const candidates = [];
   for (const tx of expenses) {
-    if (monthKey(tx.date) !== s.month || tx.amount < largeMin) continue;
+    if (budgetMonthOf(tx) !== s.month || tx.amount < largeMin) continue;
     const history = expenses.filter((o) => o.categoryId === tx.categoryId && o.id !== tx.id).map((o) => o.amount);
     if (history.length < LARGE_MIN_HISTORY) continue;
     const med = median(history);
@@ -254,8 +254,8 @@ function spikeAlerts({ s, txs }) {
   const prev = new Map();
   for (const tx of txs) {
     if (tx.type !== TX.EXPENSE) continue;
-    const m = monthKey(tx.date);
-    const day = Number(tx.date.slice(8, 10));
+    const m = budgetMonthOf(tx);
+    const day = budgetDayOf(tx);
     if (m === s.month && day <= s.daysElapsed) cur.set(tx.categoryId, (cur.get(tx.categoryId) || 0) + tx.amount);
     else if (m === prevMonth && day <= cutoffDay) prev.set(tx.categoryId, (prev.get(tx.categoryId) || 0) + tx.amount);
   }

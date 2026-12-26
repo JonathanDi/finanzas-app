@@ -46,9 +46,9 @@ export function exportCsv(ctx) {
 
 /* ---------- Importar con validación de esquema ---------- */
 
-const COLLECTIONS = ['transactions', 'categories', 'budgets', 'wishlist', 'loans', 'usd'];
+const COLLECTIONS = ['transactions', 'categories', 'budgets', 'wishlist', 'loans', 'usd', 'planned'];
 const COLLECTION_LABEL = {
-  transactions: 'movimientos', categories: 'categorías', budgets: 'presupuestos', wishlist: 'deseos', loans: 'préstamos', usd: 'movimientos en dólares',
+  transactions: 'movimientos', categories: 'categorías', budgets: 'presupuestos', wishlist: 'deseos', loans: 'préstamos', usd: 'movimientos en dólares', planned: 'gastos de un solo mes',
 };
 
 /**
@@ -76,6 +76,8 @@ export function validateBackup(raw) {
     const okDate = typeof t.date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(t.date);
     if (!okAmount || !okDate) throw new Error(`El movimiento ${i + 1} no tiene monto o fecha válidos.`);
   }
+  const badPlan = (data.planned || []).findIndex((x) => !/^\d{4}-\d{2}$/.test(x.month || '') || !Number.isFinite(Number(x.amount)));
+  if (badPlan >= 0) throw new Error(`El gasto de un solo mes ${badPlan + 1} no tiene monto o mes válidos.`);
   if (!Object.keys(counts).length) throw new Error('El archivo no contiene datos para importar.');
   return { data, counts };
 }

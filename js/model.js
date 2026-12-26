@@ -13,11 +13,17 @@ export const ACCOUNTS = Object.freeze([
 ]);
 export const DEFAULT_ACCOUNT = 'bank';
 export const ACCOUNT_IDS = Object.freeze(ACCOUNTS.map((a) => a.id));
-export const accountName = (id) => ACCOUNTS.find((a) => a.id === id)?.name || 'Banco';
+// OnTop (dólares) no es una cuenta de pesos: no está en ACCOUNTS, así ningún cálculo en COP la suma. Solo se ofrece como
+// una opción más al elegir cuenta; lo que entra o sale de ella se guarda con el modelo de dólares (ver buildOntopRecord).
+export const ONTOP = Object.freeze({ id: 'ontop', name: 'OnTop', icon: '🌐' });
+export const WALLETS = Object.freeze([...ACCOUNTS, ONTOP]);
+export const accountName = (id) => WALLETS.find((a) => a.id === id)?.name || 'Banco';
 /** Cuenta efectiva de un registro: la que trae, o Banco si es anterior a las cuentas. */
 export const accountOf = (rec) => (ACCOUNT_IDS.includes(rec?.accountId) ? rec.accountId : DEFAULT_ACCOUNT);
-export const STORE_NAMES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist', 'loans', 'usd', 'meta']);
-export const SYNCED_STORES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist', 'loans', 'usd']);
+/** Cuenta para mostrar y filtrar: OnTop si el movimiento se pagó o se recibió en dólares; si no, su cuenta en pesos. */
+export const walletOf = (tx) => (tx?.accountId === ONTOP.id || tx?.usdMoveId || (tx?.type === TX.INCOME && tx.usdCents > 0) ? ONTOP.id : accountOf(tx));
+export const STORE_NAMES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist', 'loans', 'usd', 'planned', 'meta']);
+export const SYNCED_STORES = Object.freeze(['transactions', 'categories', 'budgets', 'wishlist', 'loans', 'usd', 'planned']);
 
 // Préstamos. Regla contable: recibir un préstamo NO es un ingreso y prestar NO es un gasto
 // (es deuda / dinero por cobrar; contarlos distorsionaría la tasa de ahorro y el presupuesto).
@@ -40,6 +46,51 @@ export const USD_INCOME_CATEGORY = 'salario';
 // `usdMoveId` = movimiento de origen. Así presupuesto, análisis y Balance los cuentan sin lógica aparte.
 export const USD_FEE_CATEGORY = 'comisiones-ontop';
 export const usdLinkedId = (moveId, role) => `${moveId}:${role}`;
+
+/**
+ * Registro de un movimiento en el que OnTop es una de las cuentas (hoja "Nuevo movimiento" y bandeja del correo):
+ *   gasto pagado con OnTop    → store 'usd', 'out' con `expenseCategoryId` (saveMove crea el gasto en COP ligado)
+ *   ingreso recibido en OnTop → store 'transactions', ingreso en COP con `usdCents`
+ *   traslado OnTop → pesos    → store 'usd', 'convert' (`accountId` = cuenta donde llegaron los pesos)
+ *   traslado pesos → OnTop    → store 'usd', 'in' con `cop` (`accountId` = cuenta de donde salieron)
+ * @param {object} p {id?, type, accountId, toAccountId, cents, cop, feeCents?, feeCop?, categoryId?, description?, date, countMonth?}
+ *   `countMonth` solo aplica al ingreso; el del gasto y el fee ligados lo pone saveMove (viven en 'transactions').
+ * @returns {{store:'usd'|'transactions', rec:object, errors:string[]}}
+ */
+export function buildOntopRecord(p) {
+  const base = { id: p.id, date: p.date, description: p.description };
+  if (p.type === TX.INCOME) {
+    const rec = createTransaction({ ...base, type: TX.INCOME, amount: p.cop, usdCents: p.cents, countMonth: p.countMonth, categoryId: p.categoryId || USD_INCOME_CATEGORY });
+    const errors = rec.usdCents > 0 ? [] : ['Escribe cuántos dólares recibiste.'];
+    if (!(rec.amount > 0)) errors.push('Escribe el valor en pesos.');
+    return { store: 'transactions', rec, errors };
+  }
+  const fee = { feeCents: p.feeCents, feeCop: p.feeCop };
+  let rec;
+  if (p.type === TX.EXPENSE) rec = createUsdMove({ ...base, ...fee, kind: USD.OUT, cents: p.cents, cop: p.cop, expenseCategoryId: p.categoryId || 'otros' });
+  else if (p.accountId === ONTOP.id) rec = createUsdMove({ ...base, ...fee, kind: USD.CONVERT, cents: p.cents, cop: p.cop, accountId: p.toAccountId });
+  else rec = createUsdMove({ ...base, kind: USD.IN, cents: p.cents, cop: p.cop, accountId: p.accountId });
+  const errors = validateUsdMove(rec);
+  if (rec.kind === USD.IN && !(rec.cop > 0)) errors.push('Escribe los pesos que salieron.');
+  return { store: 'usd', rec, errors };
+}
+
+/** Pesos del fee a la tasa aplicada: los pesos que llegaron salen de cambiar `cents − feeCents`. 0 si falta algún dato. */
+export const feeCopFor = ({ cents, feeCents, cop }) => (feeCents > 0 && cents > feeCents && cop > 0 ? Math.round((feeCents * cop) / (cents - feeCents)) : 0);
+
+/**
+ * Traslados entre OnTop y las cuentas en pesos, con forma de movimiento, para mostrarlos en Movimientos. Son filas
+ * derivadas: no se guardan ni entran a los cálculos (`usdMove` las distingue; el id es el del movimiento en dólares).
+ */
+export function usdTransferRows(moves = []) {
+  return moves.filter((m) => m && !m.deleted && m.cop > 0 && !m.expenseCategoryId).map((m) => {
+    const toCop = m.kind !== USD.IN;
+    return {
+      id: m.id, usdMove: true, type: TX.TRANSFER, amount: m.cop, cents: m.cents, date: m.date, categoryId: 'transferencia', description: m.description,
+      accountId: toCop ? ONTOP.id : accountOf(m), toAccountId: toCop ? accountOf(m) : ONTOP.id, createdAt: m.createdAt, deleted: false,
+    };
+  });
+}
 
 // 4x1000 (GMF): un gasto aparte, ligado al movimiento del Banco que lo causó (id `gmf:<id>`).
 export const GMF_CATEGORY = 'gmf';
@@ -144,6 +195,17 @@ export function todayStr(d = new Date()) {
 /** 'YYYY-MM' a partir de 'YYYY-MM-DD' */
 export function monthKey(dateStr) { return String(dateStr).slice(0, 7); }
 
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+// Mes al que cuenta un movimiento. `date` es siempre el día real (saldos, dólares y cruces con el correo usan esa);
+// `countMonth` ('YYYY-MM') dice a qué mes pertenece en presupuesto, flujo del mes y análisis cuando no es el de la fecha:
+// el arriendo de enero pagado el 28 de diciembre, o el sueldo de enero que llegó el 23. null = el mes de la fecha.
+// Un traslado no es gasto ni ingreso: no cuenta para ningún mes.
+/** Normaliza `countMonth`: null si no hace falta guardarlo (traslado, inválido o igual al mes de la fecha). */
+export const countMonthFor = ({ type, date, countMonth }) => (type !== TX.TRANSFER && MONTH_RE.test(countMonth || '') && countMonth !== monthKey(date) ? countMonth : null);
+/** Mes ('YYYY-MM') en el que cuenta el movimiento. Todo cálculo mensual de presupuesto y flujo pasa por aquí. */
+export const budgetMonthOf = (tx) => countMonthFor(tx) || monthKey(tx.date);
+
 export function budgetId(month, categoryId) { return `${month}:${categoryId}`; }
 
 const toInt = (v) => {
@@ -153,11 +215,17 @@ const toInt = (v) => {
 
 export function createTransaction(p = {}) {
   const t = nowISO();
+  const type = p.type === TX.INCOME || p.type === TX.TRANSFER ? p.type : TX.EXPENSE;
+  const date = p.date || todayStr();
+  const countMonth = countMonthFor({ type, date, countMonth: p.countMonth });
   return {
     id: p.id || newId(),
-    type: p.type === TX.INCOME || p.type === TX.TRANSFER ? p.type : TX.EXPENSE,
+    type,
     amount: Math.abs(toInt(p.amount)),
-    date: p.date || todayStr(),
+    date,
+    countMonth,   // mes al que cuenta si no es el de la fecha (ver budgetMonthOf)
+    // Repetición que este pago cubre ('rec:<plantilla>:<mes>'): así no se genera ni se cuenta dos veces. Solo vale para su mes.
+    recurringId: type !== TX.TRANSFER && /^rec:.+/.test(p.recurringId || '') && p.recurringId.endsWith(`:${countMonth || monthKey(date)}`) ? p.recurringId : null,
     accountId: ACCOUNT_IDS.includes(p.accountId) ? p.accountId : null,   // null = anterior a las cuentas (cuenta como Banco)
     toAccountId: p.type === TX.TRANSFER && ACCOUNT_IDS.includes(p.toAccountId) ? p.toAccountId : null,   // solo traslados
     categoryId: p.categoryId || 'otros',
@@ -197,6 +265,29 @@ export function createBudget(p = {}) {
     updatedAt: p.updatedAt || nowISO(),
     deleted: !!p.deleted,
   };
+}
+
+/** Gasto planeado para un solo mes: se suma al presupuesto de su categoría en ese mes y no se copia a otros. */
+export function createPlanned(p = {}) {
+  const t = nowISO();
+  return {
+    id: p.id || newId(),
+    month: MONTH_RE.test(p.month || '') ? p.month : null,
+    name: String(p.name || '').trim(),
+    amount: Math.abs(toInt(p.amount)),
+    categoryId: p.categoryId || 'otros',
+    createdAt: p.createdAt || t,
+    updatedAt: p.updatedAt || t,
+    deleted: !!p.deleted,
+  };
+}
+
+export function validatePlanned(p) {
+  const errors = [];
+  if (!p.name) errors.push('Escribe un nombre.');
+  if (!(p.amount > 0)) errors.push('El monto debe ser mayor que 0.');
+  if (!p.month) errors.push('Elige un mes.');
+  return errors;
 }
 
 export function createWishItem(p = {}) {
@@ -253,6 +344,7 @@ export function createUsdMove(p = {}) {
     kind: [USD.OUT, USD.CONVERT].includes(p.kind) ? p.kind : USD.IN,
     cents: Math.abs(toInt(p.cents)),             // centavos de USD (enteros: sin errores de punto flotante)
     cop: Math.abs(toInt(p.cop)),                 // 'convert' y 'out': pesos que llegaron (neto de fee); en 'out' con expenseCategoryId es además el gasto del Balance
+    accountId: ACCOUNT_IDS.includes(p.accountId) ? p.accountId : null,   // cuenta en pesos a la que llegó `cop` (o de la que salió, en 'in'); null = Banco
     expenseCategoryId: p.expenseCategoryId || null,   // solo 'out': categoría del gasto pagado desde OnTop (null = no es gasto)
     feeCents: Math.abs(toInt(p.feeCents)),       // fee de OnTop en USD: OnTop lo descuenta DEL monto enviado (cents incluye el fee; el cambio se hace sobre cents − fee)
     feeCop: Math.abs(toInt(p.feeCop)),           // fee de OnTop en pesos (cuenta como gasto del mes)

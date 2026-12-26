@@ -2,7 +2,7 @@
 // Contrato: ver "store.js" en ARCHITECTURE.md.
 //
 // Eventos de subscribe(fn): fn({store, op, source, key?})
-//   store:  'transactions' | 'categories' | 'budgets' | 'wishlist' | 'loans' | 'usd' | 'meta'
+//   store:  'transactions' | 'categories' | 'budgets' | 'wishlist' | 'loans' | 'usd' | 'planned' | 'meta'
 //   op:     'put' | 'remove' | 'bulkPut' | 'setting' | 'import' | 'seed'
 //   source: 'local'  → cambio hecho en esta pestaña
 //           'sync'   → cambio aplicado por sync.js al recibir datos del servidor
@@ -11,7 +11,7 @@
 
 import {
   SYNCED_STORES, DEFAULT_CATEGORIES, DEFAULT_SETTINGS, SYNCED_SETTINGS, EPOCH_ISO,
-  createTransaction, createCategory, createBudget, createWishItem, createLoan, createUsdMove, nowISO, gmfId, gmfAmount, gmfApplies, GMF_CATEGORY,
+  createTransaction, createCategory, createBudget, createWishItem, createLoan, createUsdMove, createPlanned, nowISO, gmfId, gmfAmount, gmfApplies, GMF_CATEGORY,
 } from './model.js';
 
 const DB_NAME = 'finanzas';
@@ -19,7 +19,9 @@ const DB_NAME = 'finanzas';
 //   1 → transactions, categories, budgets, wishlist, meta
 //   2 → + loans
 //   3 → + usd (cuenta en dólares)
-const DB_VERSION = 3;
+//   4 → + planned (gastos de un solo mes)
+// Un dispositivo que ya abrió una versión no puede volver a una app anterior (IndexedDB no baja de versión).
+const DB_VERSION = 4;
 
 // Marca de tiempo fija para las categorías por defecto: así un dispositivo nuevo nunca
 // "gana" (LWW) sobre una categoría que el usuario ya editó en otro dispositivo.
@@ -36,6 +38,7 @@ const FACTORIES = {
   wishlist: createWishItem,
   loans: createLoan,
   usd: createUsdMove,
+  planned: createPlanned,
 };
 
 // ───────────────────────── IndexedDB básico ─────────────────────────
@@ -55,7 +58,7 @@ export function openDB() {
         const os = db.createObjectStore(name, { keyPath: 'id' });
         os.createIndex('updatedAt', 'updatedAt');
         if (name === 'transactions') os.createIndex('date', 'date');
-        if (name === 'budgets') os.createIndex('month', 'month');
+        if (name === 'budgets' || name === 'planned') os.createIndex('month', 'month');
         if (name === 'loans') os.createIndex('status', 'status');
       }
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
@@ -191,7 +194,7 @@ export async function setGmf(parent, on) {
   const cur = await get('transactions', id);
   if (on && !parent.deleted && gmfApplies(parent)) {
     await put('transactions', createTransaction({
-      id, type: 'expense', amount: gmfAmount(parent.amount), date: parent.date, accountId: 'bank', categoryId: GMF_CATEGORY,
+      id, type: 'expense', amount: gmfAmount(parent.amount), date: parent.date, countMonth: parent.countMonth, accountId: 'bank', categoryId: GMF_CATEGORY,
       description: `4x1000 · ${parent.description || 'movimiento'}`, createdAt: cur?.createdAt,
     }));
   } else if (cur && !cur.deleted) await remove('transactions', id);

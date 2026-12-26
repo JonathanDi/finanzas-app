@@ -1,7 +1,7 @@
 // Cálculos puros de analítica. Sin DOM ni reloj: la fecha de hoy se inyecta como 'YYYY-MM-DD'.
 // Ver contrato en ARCHITECTURE.md.
 
-import { TX, LOAN, LOAN_CATEGORY, USD, USD_FEE_CATEGORY, ACCOUNTS, DEFAULT_ACCOUNT, accountOf, monthKey } from './model.js';
+import { TX, LOAN, LOAN_CATEGORY, USD, USD_FEE_CATEGORY, ACCOUNTS, DEFAULT_ACCOUNT, accountOf, monthKey, budgetMonthOf } from './model.js';
 import { WEEKDAYS, daysInMonth, addMonths, monthRange, parseDate } from './format.js';
 
 const DEFAULT_WARN_PCT = 0.8;
@@ -15,19 +15,44 @@ const live = (items) => (Array.isArray(items) ? items.filter((x) => x && !x.dele
 
 const isExpense = (tx) => tx.type === TX.EXPENSE;
 const isIncome = (tx) => tx.type === TX.INCOME;
-const inMonth = (tx, month) => monthKey(tx.date) === month;
+const inMonth = (tx, month) => budgetMonthOf(tx) === month;   // mes al que cuenta, no necesariamente el de la fecha
 const dayOf = (dateStr) => Number(String(dateStr).slice(8, 10));
 const sum = (arr, fn = (x) => x) => arr.reduce((acc, x) => acc + (Number(fn(x)) || 0), 0);
 const rate = (income, expense) => (income > 0 ? (income - expense) / income : null);
 
-/** Suma de presupuestos por categoría para un mes: Map<categoryId, amount>. */
-function budgetsByCategory(budgets, month) {
+/**
+ * Presupuesto de un mes por categoría. Es el único lugar donde se suma: lo usan el resumen del mes (y con él las
+ * alertas y "Por pagar"), la línea ideal, Presupuesto y Deseos.
+ * @param {object} args
+ * @param {object[]} args.budgets   presupuesto de cada mes por categoría (el que se copia de un mes a otro)
+ * @param {object[]} [args.planned] gastos de un solo mes
+ * @param {string} args.month 'YYYY-MM'
+ * @returns {Map<string, {base:number, once:number, total:number}>} total = base + once
+ */
+export function budgetsByCategory({ budgets, planned, month }) {
   const map = new Map();
-  for (const b of live(budgets)) {
-    if (b.month !== month) continue;
-    map.set(b.categoryId, (map.get(b.categoryId) || 0) + (Number(b.amount) || 0));
-  }
+  const add = (list, key) => {
+    for (const b of live(list)) {
+      if (b.month !== month) continue;
+      const e = map.get(b.categoryId) || { base: 0, once: 0, total: 0 };
+      e[key] += Number(b.amount) || 0;
+      e.total = e.base + e.once;
+      map.set(b.categoryId, e);
+    }
+  };
+  add(budgets, 'base');
+  add(planned, 'once');
   return map;
+}
+
+/**
+ * Día del mes al que cuenta en el que cae un movimiento, para acumulados y comparaciones "a esta altura del mes": lo
+ * pagado antes de que empiece el mes ya estaba el día 1; lo pagado después, el último día.
+ */
+export function budgetDayOf(tx) {
+  const month = budgetMonthOf(tx);
+  const real = monthKey(tx.date);
+  return real === month ? dayOf(tx.date) : real < month ? 1 : daysInMonth(month);
 }
 
 /** Mes anterior a 'YYYY-MM'. */
@@ -65,11 +90,30 @@ function monthTiming(month, today) {
   return { dim, isCurrentMonth: false, daysElapsed: 0, daysRemaining: dim, isPast: false };
 }
 
+const ONE_OFF_TOLERANCE = 0.25;   // cuánto puede alejarse lo pagado de lo planeado para reconocerlo
+
+/**
+ * Gastos de una categoría que no son ritmo del mes: los pagados en otro mes y los que corresponden a algo de "Solo este
+ * mes" (el de monto más cercano, cada uno una sola vez). `pending` es lo planeado que aún no tiene su gasto.
+ */
+function oneOffs({ expenses, planned, month }) {
+  const single = new Set(expenses.filter((tx) => monthKey(tx.date) !== month));
+  const free = new Set(expenses);
+  let pending = 0;
+  for (const p of [...planned].sort((a, b) => b.amount - a.amount)) {
+    const gap = (tx) => Math.abs(tx.amount - p.amount);
+    const match = [...free].filter((tx) => gap(tx) <= p.amount * ONE_OFF_TOLERANCE).sort((a, b) => gap(a) - gap(b))[0];
+    if (match) { free.delete(match); single.add(match); } else pending += p.amount;
+  }
+  return { paid: sum([...single], (tx) => tx.amount), pending };
+}
+
 /**
  * Resumen del mes: totales, presupuesto, proyección y estado por categoría.
  * @param {object} args
  * @param {object[]} args.transactions
  * @param {object[]} args.budgets
+ * @param {object[]} [args.planned] gastos de un solo mes: suman al presupuesto de su categoría
  * @param {object[]} args.categories
  * @param {string} args.month 'YYYY-MM'
  * @param {string} args.today 'YYYY-MM-DD'
@@ -81,7 +125,7 @@ function monthTiming(month, today) {
  *   por día después de reservar ambos). Categorías sin presupuesto se proyectan como lo ya
  *   gastado (compras puntuales).
  */
-export function monthSummary({ transactions, budgets, categories, month, today, warnPct = DEFAULT_WARN_PCT, loans }) {
+export function monthSummary({ transactions, budgets, planned, categories, month, today, warnPct = DEFAULT_WARN_PCT, loans }) {
   const txs = live(transactions).filter((tx) => inMonth(tx, month));
   const expenses = txs.filter(isExpense);
   const income = sum(txs.filter(isIncome), (tx) => tx.amount);
@@ -89,7 +133,7 @@ export function monthSummary({ transactions, budgets, categories, month, today, 
   const { dim, isCurrentMonth, daysElapsed, daysRemaining, isPast } = monthTiming(month, today);
 
   const catById = new Map(live(categories).map((c) => [c.id, c]));
-  const budgetMap = budgetsByCategory(budgets, month);
+  const budgetMap = budgetsByCategory({ budgets, planned, month });
   const spentMap = new Map();
   for (const tx of expenses) {
     const entry = spentMap.get(tx.categoryId) || { spent: 0, count: 0 };
@@ -99,15 +143,16 @@ export function monthSummary({ transactions, budgets, categories, month, today, 
   }
 
   const ids = new Set(spentMap.keys());
-  for (const [id, amount] of budgetMap) {
-    if (amount > 0 && catById.get(id)?.type !== TX.INCOME) ids.add(id);
+  for (const [id, b] of budgetMap) {
+    if (b.total > 0 && catById.get(id)?.type !== TX.INCOME) ids.add(id);
   }
 
   const byCategory = [...ids].map((categoryId) => {
     const cat = catById.get(categoryId) || { ...FALLBACK_CATEGORY, name: categoryId };
     const { spent, count } = spentMap.get(categoryId) || { spent: 0, count: 0 };
-    const budget = budgetMap.get(categoryId) || 0;
+    const { base, once, total: budget } = budgetMap.get(categoryId) || { base: 0, once: 0, total: 0 };
     const fixed = !!cat.fixed;
+    const onceOnly = once > 0 && base === 0;   // solo hay un gasto puntual: gastarlo completo es lo esperado
 
     let projected;
     if (isPast) projected = spent;
@@ -115,15 +160,21 @@ export function monthSummary({ transactions, budgets, categories, month, today, 
     // Sin presupuesto suelen ser compras puntuales (ropa, tecnología, viajes): extrapolarlas
     // linealmente infla la proyección, así que se proyectan tal cual.
     else if (budget === 0) projected = spent;
-    else if (daysElapsed > 0) projected = Math.round((spent / daysElapsed) * dim);
-    else projected = spent;
+    else if (daysElapsed > 0) {
+      // Solo se extrapola el gasto corriente: lo pagado en otro mes y lo planeado para este ocurren una vez.
+      const { paid, pending } = oneOffs({
+        expenses: expenses.filter((tx) => tx.categoryId === categoryId), month,
+        planned: live(planned).filter((p) => p.month === month && p.categoryId === categoryId),
+      });
+      projected = onceOnly ? Math.max(spent, budget) : Math.round(paid + pending + ((spent - paid) / daysElapsed) * dim);
+    } else projected = spent;
 
     const pct = budget > 0 ? spent / budget : null;
     let status = 'ok';
     if (budget > 0) {
       if (spent > budget) status = 'over';
       // Una categoría fija pagada completa es lo esperado: solo las variables se alertan antes de pasarse.
-      else if (!fixed && (pct >= warnPct || projected > budget)) status = 'warn';
+      else if (!fixed && !onceOnly && (pct >= warnPct || projected > budget)) status = 'warn';
     } else if (spent > 0) {
       status = 'unbudgeted';
     }
@@ -131,11 +182,11 @@ export function monthSummary({ transactions, budgets, categories, month, today, 
     return {
       categoryId, name: cat.name, icon: cat.icon, color: cat.color,
       spent, budget, pct, projected, status, count,
-      shared: !!cat.shared, fixed,
+      shared: !!cat.shared, fixed, budgetBase: base, budgetOnce: once, onceOnly,
     };
   }).sort((a, b) => b.spent - a.spent || b.budget - a.budget);
 
-  const budgetTotal = sum([...budgetMap.entries()].filter(([id]) => ids.has(id)), ([, amount]) => amount);
+  const budgetTotal = sum([...budgetMap.entries()].filter(([id]) => ids.has(id)), ([, b]) => b.total);
   const remainingBudget = budgetTotal - expense;
   const pendingFixed = sum(byCategory.filter((c) => c.fixed), (c) => Math.max(0, c.budget - c.spent));
 
@@ -185,18 +236,19 @@ export function monthSummary({ transactions, budgets, categories, month, today, 
  * @param {object} args
  * @param {object[]} args.transactions
  * @param {object[]} args.budgets
+ * @param {object[]} [args.planned]
  * @param {string} args.month 'YYYY-MM'
  * @returns {{date:string, expense:number, income:number, cumExpense:number, idealCum:number}[]}
  */
-export function dailySeries({ transactions, budgets, month }) {
+export function dailySeries({ transactions, budgets, planned, month }) {
   const dim = daysInMonth(month);
-  const budgetTotal = sum([...budgetsByCategory(budgets, month).values()]);
+  const budgetTotal = sum([...budgetsByCategory({ budgets, planned, month }).values()], (b) => b.total);
   const days = Array.from({ length: dim }, (_, i) => ({
     date: `${month}-${String(i + 1).padStart(2, '0')}`, expense: 0, income: 0, cumExpense: 0, idealCum: 0,
   }));
   for (const tx of live(transactions)) {
     if (!inMonth(tx, month)) continue;
-    const d = days[dayOf(tx.date) - 1];
+    const d = days[budgetDayOf(tx) - 1];
     if (!d) continue;
     if (isExpense(tx)) d.expense += tx.amount;
     else if (isIncome(tx)) d.income += tx.amount;
@@ -222,7 +274,7 @@ export function monthlyTrend({ transactions, endMonth, months = 6 }) {
   const range = monthRange(endMonth, months);
   const totals = new Map(range.map((m) => [m, { income: 0, expense: 0 }]));
   for (const tx of live(transactions)) {
-    const t = totals.get(monthKey(tx.date));
+    const t = totals.get(budgetMonthOf(tx));
     if (!t) continue;
     if (isExpense(tx)) t.expense += tx.amount;
     else if (isIncome(tx)) t.income += tx.amount;
@@ -249,7 +301,7 @@ export function categoryMonthlyMatrix({ transactions, categories, endMonth, mont
   const rowsById = new Map();
   for (const tx of live(transactions)) {
     if (!isExpense(tx)) continue;
-    const i = index.get(monthKey(tx.date));
+    const i = index.get(budgetMonthOf(tx));
     if (i === undefined) continue;
     if (!rowsById.has(tx.categoryId)) {
       const cat = catById.get(tx.categoryId);
@@ -296,7 +348,7 @@ export function averageMonthlyNet({ transactions, endMonth, months = 3 }) {
   const range = new Set(monthRange(endMonth, months));
   const nets = new Map();
   for (const tx of live(transactions)) {
-    const m = monthKey(tx.date);
+    const m = budgetMonthOf(tx);
     if (!range.has(m)) continue;
     const delta = isIncome(tx) ? tx.amount : isExpense(tx) ? -tx.amount : 0;
     nets.set(m, (nets.get(m) || 0) + delta);
@@ -458,11 +510,14 @@ function daysBetween(from, to) {
  * @param {object[]} args.transactions
  * @param {string} args.today 'YYYY-MM-DD'
  * @returns {object[]} `{...loan, paid, balance, progress, paymentsCount, lastPaymentDate, payments,
- *   nextDueDate, daysToDue, overdue, paidThisMonth, installmentPendingThisMonth, estimatedPaymentsLeft}`
+ *   nextDueDate, nextDueAmount, daysToDue, overdue, paidThisMonth, installmentPendingThisMonth, estimatedPaymentsLeft}`
  *   - nextDueDate: próxima cuota (día de pago recortado al mes) en o después de hoy; si la cuota de
  *     este mes ya está cubierta, la del mes siguiente; si está pendiente y su día ya pasó, esa
  *     fecha (daysToDue < 0 = cuota atrasada). Sin día de pago: la fecha límite. Nunca después de
- *     la fecha límite. null si está saldado o marcado como pagado.
+ *     la fecha límite. null si está saldado o marcado como pagado. Se saltan las cuotas ya cubiertas por adelantado.
+ *   - nextDueAmount: lo que falta de esa cuota.
+ *   - Un pago cubre la cuota del mes al que cuenta (`countMonth`): la de enero pagada el 28 de diciembre deja pendiente
+ *     la de diciembre y no la de enero. El saldo baja con todos los pagos, sin importar el mes.
  *   - installmentPendingThisMonth: lo que falta de la cuota de este mes (recortado al saldo); 0 si
  *     el préstamo empezó después del día de pago de este mes.
  */
@@ -484,7 +539,8 @@ export function loanStatus({ loans, transactions, today }) {
     const closed = balance === 0 || loan.status === 'paid';
     const installment = Number(loan.installmentAmount) || 0;
     const day = Number(loan.paymentDay) || null;
-    const paidThisMonth = sum(payments.filter((tx) => inMonth(tx, month)), (tx) => tx.amount);
+    const paidFor = (m) => sum(payments.filter((tx) => inMonth(tx, m)), (tx) => tx.amount);
+    const paidThisMonth = paidFor(month);
 
     // La primera cuota cae en el primer día de pago posterior al desembolso.
     const dueThisMonth = day && dayInMonth(month, day) > loan.date ? dayInMonth(month, day) : null;
@@ -492,6 +548,7 @@ export function loanStatus({ loans, transactions, today }) {
       ? Math.min(installment - paidThisMonth, balance) : 0;
 
     let nextDueDate = null;
+    let nextDueAmount = closed ? 0 : installmentPendingThisMonth || Math.min(installment || balance, balance);
     if (!closed && day) {
       if (installmentPendingThisMonth > 0) {
         nextDueDate = dueThisMonth;
@@ -501,7 +558,10 @@ export function loanStatus({ loans, transactions, today }) {
         let d = dayInMonth(m, day);
         if (d < today || covered) { m = addMonths(m, 1); d = dayInMonth(m, day); }
         while (d <= loan.date) { m = addMonths(m, 1); d = dayInMonth(m, day); }
+        // La cuota siguiente puede estar pagada por adelantado (movimientos que cuentan para ese mes).
+        while (installment > 0 && paidFor(m) >= installment) { m = addMonths(m, 1); d = dayInMonth(m, day); }
         nextDueDate = d;
+        if (installment > 0) nextDueAmount = Math.min(installment - paidFor(m), balance);
       }
       if (loan.dueDate && nextDueDate > loan.dueDate) nextDueDate = loan.dueDate;
     } else if (!closed) {
@@ -517,6 +577,7 @@ export function loanStatus({ loans, transactions, today }) {
       lastPaymentDate: payments.length ? payments[0].date : null,
       payments,
       nextDueDate,
+      nextDueAmount,
       daysToDue: nextDueDate ? daysBetween(today, nextDueDate) : null,
       overdue: !closed && !!loan.dueDate && loan.dueDate < today,
       paidThisMonth,
@@ -548,7 +609,7 @@ export function loansSummary(statusList) {
       loanId: next.id,
       person: next.person,
       date: next.nextDueDate,
-      amount: next.installmentPendingThisMonth || Math.min(next.installmentAmount || next.balance, next.balance),
+      amount: next.nextDueAmount,
     } : null,
   };
 }
@@ -626,18 +687,21 @@ export function usdAccount({ moves, transactions, month } = {}) {
 
 /**
  * Fees de OnTop por mes (últimos `months` hasta `endMonth`). Los pesos salen de los gastos ligados a la
- * categoría de fees (lo mismo que ve el Balance); los dólares, de los movimientos del store 'usd'.
+ * categoría de fees (lo mismo que ve el Balance); los dólares, de los movimientos del store 'usd'. Ambos en el
+ * mes al que cuenta el gasto del fee.
  * @returns {{month:string, feeCop:number, feeCents:number, count:number}[]}
  */
 export function usdFeesMonthly({ moves, transactions, endMonth, months = 6 } = {}) {
   const range = monthRange(endMonth, months);
   const out = new Map(range.map((m) => [m, { month: m, feeCop: 0, feeCents: 0, count: 0 }]));
+  const feeMonth = new Map();   // movimiento en dólares → mes al que cuenta su fee
   for (const tx of live(transactions)) {
-    const r = out.get(monthKey(tx.date));
+    if (tx.usdMoveId && tx.categoryId === USD_FEE_CATEGORY) feeMonth.set(tx.usdMoveId, budgetMonthOf(tx));
+    const r = out.get(budgetMonthOf(tx));
     if (r && isExpense(tx) && tx.categoryId === USD_FEE_CATEGORY) { r.feeCop += Number(tx.amount) || 0; r.count += 1; }
   }
   for (const m of live(moves)) {
-    const r = out.get(monthKey(m.date));
+    const r = out.get(feeMonth.get(m.id) || monthKey(m.date));
     if (r && m.kind !== USD.IN) r.feeCents += Number(m.feeCents) || 0;
   }
   return range.map((m) => out.get(m));
@@ -647,8 +711,8 @@ export function usdFeesMonthly({ moves, transactions, endMonth, months = 6 } = {
 
 /**
  * Saldos en pesos por cuenta (Banco, Nequi, Efectivo) a `today`: saldo inicial de la cuenta + ingresos − gastos
- * ± traslados entre cuentas ± préstamos movidos. El dinero de OnTop pasa por el Banco: los pesos recibidos al
- * convertir suman, y los pagados al comprar dólares restan.
+ * ± traslados entre cuentas ± préstamos movidos. Los pesos recibidos al convertir dólares suman, y los pagados al
+ * comprarlos restan, en la cuenta que diga el movimiento (`accountId`; sin ella, Banco).
  * Lo que vive en dólares no cuenta hasta que se convierte: el salario en USD (`usdCents` > 0) y los gastos/fees
  * pagados desde OnTop (`usdMoveId`) quedan fuera, porque nunca pasaron por las cuentas en pesos.
  * @param {object} [openings] saldos iniciales por id de cuenta: `{bank, nequi, cash}`
@@ -670,9 +734,9 @@ export function accountBalances({ transactions, usd: usdMoves, loans, openings =
   for (const m of live(usdMoves)) {
     if (!upTo(m.date)) continue;
     const cop = Number(m.cop) || 0;
-    if (m.kind === USD.CONVERT) bal[DEFAULT_ACCOUNT] += cop;
-    else if (m.kind === USD.OUT) { if (!m.expenseCategoryId) bal[DEFAULT_ACCOUNT] += cop; }
-    else bal[DEFAULT_ACCOUNT] -= cop;   // entrada con pesos pagados = compra de dólares
+    if (m.kind === USD.CONVERT) bal[accountOf(m)] += cop;
+    else if (m.kind === USD.OUT) { if (!m.expenseCategoryId) bal[accountOf(m)] += cop; }
+    else bal[accountOf(m)] -= cop;   // entrada con pesos pagados = compra de dólares
   }
   for (const l of live(loans)) {
     if (!upTo(l.date)) continue;

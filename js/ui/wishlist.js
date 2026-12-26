@@ -3,7 +3,7 @@
 
 import * as store from '../store.js';
 import { createWishItem, validateWishItem } from '../model.js';
-import { wishlistPlan, averageMonthlyNet, wishPlan, wishPlansSummary } from '../analytics.js';
+import { wishlistPlan, averageMonthlyNet, wishPlan, wishPlansSummary, budgetsByCategory } from '../analytics.js';
 import { esc, money, moneyShort, monthLabel, pct, addMonths, number, MONTHS_SHORT } from '../format.js';
 import {
   viewHead, emptyState, meter, openSheet, closeSheet, sheetHeader, toast, confirmDialog,
@@ -28,7 +28,7 @@ function savingsCapacity(ctx) {
   const avg = averageMonthlyNet({ transactions: ctx.transactions, endMonth: ctx.thisMonth, months: 3 });
   if (avg > 0) return { value: avg, source: 'tu ahorro promedio de los últimos 3 meses', short: 'Promedio últimos 3 meses' };
   const income = Number(ctx.settings.monthlyIncomeExpected) || 0;
-  const budget = ctx.budgets.filter((b) => b.month === ctx.thisMonth).reduce((n, b) => n + b.amount, 0);
+  const budget = [...budgetsByCategory({ budgets: ctx.budgets, planned: ctx.planned, month: ctx.thisMonth }).values()].reduce((n, b) => n + b.total, 0);
   if (income > budget) return { value: income - budget, source: 'tu ahorro planeado (ingreso esperado − presupuesto)', short: 'Ingreso esperado − presupuesto' };
   return { value: 0, source: null, avg };
 }

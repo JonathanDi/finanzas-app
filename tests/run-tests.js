@@ -10,19 +10,20 @@ import {
   monthSummary, dailySeries, monthlyTrend, categoryMonthlyMatrix, weekdayPattern,
   averageMonthlyNet, wishlistPlan, previousMonth, spendingByCategory, loanStatus, loansSummary,
   wishPlan, wishPlansSummary, usdAccount, usdFeesMonthly, liquidity, usdPosition, healthMetrics,
-  accountBalances, openingsFromSettings,
+  accountBalances, openingsFromSettings, budgetsByCategory, budgetDayOf,
 } from '../js/analytics.js';
 import { usd, usdPlain, addMonths, monthRange, daysInMonth, parseDate, dateLabel } from '../js/format.js';
 import { mergeSettings, mergeEntity } from '../js/sync.js';
 import { computeAlerts } from '../js/alerts.js';
-import { dueRecurring, applyRecurring, recurringId, createTemplate, templateToTransaction } from '../js/recurring.js';
+import { dueRecurring, applyRecurring, recurringId, createTemplate, templateToTransaction, coveredRecurring, recurringCandidates } from '../js/recurring.js';
 import { parseQuickEntry, suggestCategory, normalize } from '../js/categorizer.js';
 import {
   parseBancolombiaEmail, parseCopAmount, emailToTransaction, isBancolombiaSender, counterpartyTag, mailTxId,
   inboxPathFor, inboxItem, inboxToTransactions, senderAuthenticated, classifyMail, mergeInbox,
 } from '../js/bancolombia.js';
-import { parseMoney, parsePastedMoney } from '../js/ui/components.js';
-import { gmfAmount, gmfApplies } from '../js/model.js';
+import { parseMoney, parsePastedMoney, transactionsCsv } from '../js/ui/components.js';
+import { gmfAmount, gmfApplies, buildOntopRecord, feeCopFor, usdTransferRows, walletOf, budgetMonthOf, createPlanned, validatePlanned } from '../js/model.js';
+import { parseOntopEmail } from '../js/ontop.js';
 import * as fx from './fixtures.js';
 
 // ---------- runner ----------
@@ -769,6 +770,152 @@ test('dueRecurring: ignora no recurrentes, sin monto y limita el retraso a 12 me
   assertEqual(dueRecurring([{ ...base, id: 'z' }], '2026-04-10').length, 13, 'de 2025-04 a 2026-04');
 });
 
+// ---------- Mes al que cuenta y gastos de un solo mes (v33) ----------
+const T = (p) => createTransaction({ type: 'expense', categoryId: 'mercado', ...p });
+const CATS = [{ id: 'mercado', name: 'Mercado', type: 'expense' }, { id: 'ingles', name: 'Inglés', type: 'expense', fixed: true }, { id: 'pago-prestamo', name: 'Pago', type: 'expense', fixed: true }, { id: 'salario', name: 'Salario', type: 'income' }];
+const B = (month, categoryId, amount) => ({ id: `${month}:${categoryId}`, month, categoryId, amount });
+
+test('countMonth: solo se guarda si aporta; nunca en traslados', () => {
+  assertEqual(T({ date: '2026-12-28', countMonth: '2027-01' }).countMonth, '2027-01');
+  assertEqual(T({ date: '2026-12-28', countMonth: '2026-12' }).countMonth, null, 'mismo mes');
+  assertEqual(T({ date: '2026-12-28', countMonth: '2027-13' }).countMonth, null, 'inválido');
+  assertEqual(T({ type: 'transfer', date: '2026-12-28', countMonth: '2027-01' }).countMonth, null, 'traslado');
+  assertEqual(budgetMonthOf({ type: 'expense', date: '2026-12-28' }), '2026-12', 'registro viejo sin el campo');
+  assertEqual(T({ date: '2027-01-03', countMonth: '2027-02', recurringId: 'rec:x:2027-01' }).recurringId, null, 'el recurrente es de otro mes');
+  assertEqual(createTransaction(T({ date: '2026-12-28', countMonth: '2027-01', recurringId: 'rec:x:2027-01' })).recurringId, 'rec:x:2027-01', 'sobrevive a editar');
+});
+
+test('Pagado el 28-dic para enero: saldo en diciembre; presupuesto, flujo y análisis en enero', () => {
+  const transactions = [
+    T({ id: 's', type: 'income', categoryId: 'salario', amount: 4000000, date: '2026-12-23', countMonth: '2027-01' }),
+    T({ id: 'a', amount: 300000, date: '2026-12-28', countMonth: '2027-01' }),
+    T({ id: 'b', amount: 50000, date: '2026-12-10' }),
+  ];
+  assertEqual(accountBalances({ transactions, today: '2026-12-28' }).bank, 3650000, 'saldo con la fecha real');
+  const sum = (month) => monthSummary({ transactions, budgets: [B('2027-01', 'mercado', 600000)], categories: CATS, month, today: '2026-12-28' });
+  assertDeep([sum('2026-12').income, sum('2026-12').expense, sum('2027-01').income, sum('2027-01').expense], [0, 50000, 4000000, 300000]);
+  assertDeep([spendingByCategory(transactions, '2026-12').mercado, spendingByCategory(transactions, '2027-01').mercado], [50000, 300000]);
+  assertDeep(monthlyTrend({ transactions, endMonth: '2027-01', months: 2 }).map((m) => [m.income, m.expense]), [[0, 50000], [4000000, 300000]]);
+  assertDeep(categoryMonthlyMatrix({ transactions, categories: CATS, endMonth: '2027-01', months: 2 }).rows[0].values, [50000, 300000]);
+  const daily = dailySeries({ transactions, budgets: [], month: '2027-01' });
+  assertDeep([daily[0].expense, daily[27].expense, daily[30].cumExpense], [300000, 0, 300000], 'cae el día 1, no el 28');
+  assertEqual(dailySeries({ transactions, budgets: [], month: '2026-12' })[30].cumExpense, 50000);
+  assertEqual(budgetDayOf(T({ date: '2027-02-03', countMonth: '2027-01' })), 31, 'pagado tarde: último día');
+});
+
+test('La proyección no extrapola lo pagado por adelantado ni lo planeado para un solo mes', () => {
+  const budgets = [B('2027-01', 'mercado', 600000)];
+  const proj = (transactions, planned = []) => monthSummary({ transactions, budgets, planned, categories: CATS, month: '2027-01', today: '2027-01-02' }).projectedExpense;
+  const early = T({ amount: 200000, date: '2026-12-28', countMonth: '2027-01' });
+  assertEqual(proj([early]), 200000, 'sin gasto corriente');
+  assertEqual(proj([early, T({ amount: 20000, date: '2027-01-02' })]), 200000 + 310000);
+  assertEqual(proj([T({ amount: 20000, date: '2027-01-02' })]), 310000, 'sin adelantos, igual que antes');
+  assertEqual(proj([early], [{ month: '2027-01', categoryId: 'mercado', amount: 200000 }]), 200000, 'lo adelantado es lo planeado: no se duplica');
+  // Puntual de 300.000 en una categoría con gasto normal, a mitad de mes: sin pagar se suma; ya pagado, no se extrapola.
+  const cat = (transactions, base = 500000) => monthSummary({ transactions, budgets: [B('2027-01', 'mercado', base)], planned: [{ month: '2027-01', categoryId: 'mercado', amount: 300000 }], categories: CATS, month: '2027-01', today: '2027-01-15' }).byCategory[0];
+  const usual = [1, 2, 3, 4, 5].map((d) => T({ amount: 50000, date: `2027-01-0${d}` }));
+  assertDeep([cat(usual).projected, cat(usual).status], [816667, 'warn'], 'pendiente');
+  assertEqual(cat([...usual, T({ amount: 290000, date: '2027-01-08' })]).projected, 806667, 'pagado');
+  assertDeep([cat([T({ amount: 100000, date: '2027-01-08' })], 0).projected, cat([T({ amount: 100000, date: '2027-01-08' })], 0).status], [300000, 'ok'], 'solo puntual, pago parcial');
+});
+
+test('Solo este mes: suma al presupuesto de su mes en resumen, línea ideal y "Por pagar"', () => {
+  const budgets = [B('2026-12', 'mercado', 500000), B('2026-12', 'ingles', 200000), B('2027-01', 'mercado', 500000)];
+  const planned = [
+    createPlanned({ month: '2026-12', name: 'Regalos', categoryId: 'mercado', amount: 150000 }),
+    createPlanned({ month: '2026-12', name: 'Examen', categoryId: 'ingles', amount: 90000 }),
+    { ...createPlanned({ month: '2026-12', name: 'Borrado', categoryId: 'mercado', amount: 999 }), deleted: true },
+  ];
+  assertDeep(budgetsByCategory({ budgets, planned, month: '2026-12' }).get('mercado'), { base: 500000, once: 150000, total: 650000 });
+  const s = monthSummary({ transactions: [T({ amount: 600000, date: '2026-12-05' })], budgets, planned, categories: CATS, month: '2026-12', today: '2026-12-20' });
+  assertDeep([s.budgetTotal, s.pendingFixed, s.byCategory.find((c) => c.categoryId === 'mercado').status !== 'over'], [940000, 290000, true]);
+  assertEqual(dailySeries({ transactions: [], budgets, planned, month: '2026-12' })[30].idealCum, 940000);
+  assertEqual(monthSummary({ transactions: [], budgets, planned, categories: CATS, month: '2027-01', today: '2026-12-20' }).budgetTotal, 500000, 'enero no lo trae');
+  // Categoría que solo tiene lo puntual: gastarlo completo no alerta; pasarse, sí.
+  const only = (amount) => {
+    const summary = monthSummary({ transactions: [T({ amount, date: '2026-12-05' })], budgets: [], planned: planned.slice(0, 1), categories: CATS, month: '2026-12', today: '2026-12-20' });
+    return [summary.byCategory[0].status, computeAlerts({ summary, today: '2026-12-20' }).some((a) => a.categoryId === 'mercado')];
+  };
+  assertDeep([only(150000), only(160000)], [['ok', false], ['over', true]]);
+  assertDeep(validatePlanned(createPlanned({ month: 'x' })).length, 3);
+});
+
+test('Alertas de pico y gasto grande usan el mes al que cuenta', () => {
+  const transactions = [T({ amount: 100000, date: '2026-12-03' }), T({ amount: 400000, date: '2026-12-28', countMonth: '2027-01' })];
+  const alerts = (month, today) => computeAlerts({ summary: monthSummary({ transactions, budgets: [], categories: CATS, month, today }), transactions, today }).map((a) => a.id);
+  assert(alerts('2027-01', '2027-01-05').includes('spike:mercado:2027-01'), 'pico en enero');
+  assert(!alerts('2026-12', '2026-12-31').some((id) => id.startsWith('spike')), 'no en diciembre');
+});
+
+test('Préstamos: una cuota adelantada cubre su mes, no el de la fecha; el saldo baja igual', () => {
+  const loans = [createLoan({ id: 'L', person: 'Ana', principal: 900000, installmentAmount: 300000, paymentDay: 15, date: '2026-11-20' })];
+  const pay = (date, countMonth, amount = 300000) => T({ loanId: 'L', categoryId: 'pago-prestamo', amount, date, countMonth });
+  const st = (transactions, today) => { const l = loanStatus({ loans, transactions, today })[0]; return [l.balance, l.installmentPendingThisMonth, l.nextDueDate, l.nextDueAmount]; };
+  assertDeep(st([pay('2026-12-28', '2027-01')], '2026-12-28'), [600000, 300000, '2026-12-15', 300000], 'diciembre sigue pendiente');
+  assertDeep(st([pay('2026-12-14'), pay('2026-12-28', '2027-01')], '2026-12-28'), [300000, 0, '2027-02-15', 300000], 'salta la de enero');
+  assertDeep(st([pay('2026-12-14'), pay('2026-12-28', '2027-01', 100000)], '2026-12-28'), [500000, 0, '2027-01-15', 200000], 'adelanto parcial');
+  assertDeep(st([pay('2026-12-14'), pay('2026-12-28', '2027-01')], '2027-01-10'), [300000, 0, '2027-02-15', 300000], 'en enero ya está al día');
+});
+
+test('Fee de OnTop: pesos y dólares caen en el mismo mes', () => {
+  const moves = [createUsdMove({ id: 'm', kind: 'convert', cents: 10000, cop: 343000, feeCents: 200, feeCop: 7000, date: '2026-12-28' })];
+  const transactions = [T({ id: 'm:fee', usdMoveId: 'm', categoryId: 'comisiones-ontop', amount: 7000, date: '2026-12-28', countMonth: '2027-01' })];
+  assertDeep(usdFeesMonthly({ moves, transactions, endMonth: '2027-01', months: 2 }).map((m) => [m.feeCop, m.feeCents]), [[0, 0], [7000, 200]]);
+});
+
+test('Recurrente pagado por adelantado: no se genera, se quita si ya estaba y vuelve si se borra el pago', async () => {
+  const templates = [{ id: 'i', recurring: true, amount: 200000, day: 5, startMonth: '2026-11', type: 'expense', categoryId: 'ingles', name: 'Inglés' }];
+  const id = recurringId('i', '2027-01');
+  const paid = T({ id: 'p', categoryId: 'ingles', amount: 200000, date: '2026-12-28', countMonth: '2027-01', recurringId: id });
+  const run = (db, today = '2027-01-06') => applyRecurring({
+    templates, today, covered: coveredRecurring([...db.values()]), getTx: async (k) => db.get(k), putTx: async (tx) => { db.set(tx.id, tx); },
+  });
+  const alive = (db) => [...db.values()].filter((t) => !t.deleted && budgetMonthOf(t) === '2027-01').map((t) => t.id);
+  // Mismo dispositivo.
+  const db = new Map([['p', paid]]);
+  assertEqual(await run(db), 1, 'solo la de diciembre');
+  assertDeep(alive(db), ['p']);
+  // Otro dispositivo generó la de enero antes de recibir el pago.
+  const other = new Map();
+  await run(other);
+  assertDeep(alive(other), [id]);
+  other.set('p', paid);
+  await run(other);
+  assertDeep(alive(other), ['p'], 'se quita la generada');
+  // Se borra el pago: vuelve, y le gana a su propio borrado al sincronizar.
+  other.set('p', { ...paid, deleted: true });
+  const grave = other.get(id).updatedAt;
+  await run(other);
+  assertDeep(alive(other), [id]);
+  assert(other.get(id).updatedAt >= grave);
+  // Editada a mano: no se toca. Borrada a mano: no vuelve.
+  other.set(id, { ...other.get(id), amount: 1, updatedAt: '2027-01-06T10:00:00.000Z', createdAt: '2027-01-05T00:00:00.000Z' });
+  other.set('p', paid);
+  await run(other);
+  assertEqual(other.get(id).deleted, false);
+  other.set(id, { ...other.get(id), deleted: true });
+  other.set('p', { ...paid, deleted: true });
+  await run(other);
+  assertDeep(alive(other), [], 'tu borrado se respeta');
+});
+
+test('recurringCandidates: misma categoría, tipo y mes; sin las ya cubiertas o editadas', () => {
+  const t = { id: 'i', recurring: true, amount: 200000, day: 5, startMonth: '2026-12', type: 'expense', categoryId: 'ingles', name: 'Inglés' };
+  const id = recurringId('i', '2027-01');
+  const ask = (p = {}) => recurringCandidates({ templates: [t], transactions: [], type: 'expense', categoryId: 'ingles', month: '2027-01', ...p }).map((r) => r.id);
+  assertDeep(ask(), [id]);
+  assertDeep([ask({ month: '2026-12' }), ask({ categoryId: 'mercado' }), ask({ type: 'income' }), ask({ selfId: id })], [[], [], [], []]);
+  const pay = T({ id: 'p', categoryId: 'ingles', date: '2026-12-28', countMonth: '2027-01', recurringId: id });
+  assertDeep([ask({ transactions: [pay] }), ask({ transactions: [pay], selfId: 'p' })], [[], [id]]);
+  const made = { id, type: 'expense', categoryId: 'ingles', date: '2027-01-05', createdAt: 'x', updatedAt: 'x' };
+  assertDeep([ask({ transactions: [made] }), ask({ transactions: [{ ...made, updatedAt: 'y' }] })], [[id], []]);
+});
+
+test('CSV: el mes al que cuenta va en la última columna', () => {
+  const rows = transactionsCsv([T({ amount: 1, date: '2026-12-28', countMonth: '2027-01' }), T({ amount: 1, date: '2026-12-29' })], new Map()).split('\r\n');
+  assertDeep(rows.map((r) => r.split(';').pop()), ['cuenta_para', '2027-01', '2026-12']);
+});
+
 test('applyRecurring es idempotente y respeta lo borrado', async () => {
   const t = { id: 'r', recurring: true, amount: 700, day: 5, startMonth: '2026-01', type: 'expense', categoryId: 'claro', name: 'Claro' };
   const db = new Map();
@@ -1036,8 +1183,8 @@ test('inboxToTransactions: crea lo nuevo, salta lo existente, lo borrado, lo inv
   // Reimportar: lo que ya existe (incluso borrado por el usuario) no se vuelve a crear.
   const again = inboxToTransactions(inbox, { categories: fx.categories, existingIds: new Set(['mail:a1', 'mail:a2']) });
   assertEqual(again.txs.length, 0);
-  assertDeep(inboxToTransactions({}, {}), { txs: [], skipped: 0, matched: 0 });
-  assertDeep(inboxToTransactions({ items: 'no' }, {}), { txs: [], skipped: 0, matched: 0 });
+  assertDeep(inboxToTransactions({}, {}), { txs: [], skipped: 0, matched: 0, returned: [] });
+  assertDeep(inboxToTransactions({ items: 'no' }, {}), { txs: [], skipped: 0, matched: 0, returned: [] });
 });
 
 test('inboxToTransactions: dos pagos a la misma llave en una tanda comparten categoría aprendida del historial', () => {
@@ -1164,6 +1311,198 @@ test('4x1000: 0,4 % solo de lo que sale del Banco', () => {
   assertDeep([gmfAmount(1914308), gmfAmount(100)], [7657, 0]);
   const t = (p) => gmfApplies({ type: 'expense', amount: 10000, accountId: 'bank', categoryId: 'otros', ...p });
   assertDeep([t({}), t({ type: 'transfer' }), t({ type: 'income' }), t({ accountId: 'cash' }), t({ usdMoveId: 'u' }), t({ categoryId: 'gmf' })], [true, true, false, false, false, false]);
+});
+
+// ---------- OnTop como cuenta (traslados, gastos e ingresos en dólares) ----------
+test('buildOntopRecord: cada combinación va al modelo de dólares que ya existía', () => {
+  const p = { cents: 10000, cop: 392000, feeCents: 200, feeCop: 8000, date: '2026-12-24', description: 'x' };
+  const spend = buildOntopRecord({ ...p, type: 'expense', accountId: 'ontop', categoryId: 'viajes' });
+  assertDeep([spend.store, spend.rec.kind, spend.rec.expenseCategoryId, spend.rec.cents, spend.rec.cop, spend.errors], ['usd', 'out', 'viajes', 10000, 392000, []]);
+  const toCop = buildOntopRecord({ ...p, type: 'transfer', accountId: 'ontop', toAccountId: 'nequi' });
+  assertDeep([toCop.rec.kind, toCop.rec.accountId, toCop.rec.feeCents, toCop.errors], ['convert', 'nequi', 200, []]);
+  const toUsd = buildOntopRecord({ ...p, type: 'transfer', accountId: 'cash', toAccountId: 'ontop' });
+  assertDeep([toUsd.rec.kind, toUsd.rec.accountId, toUsd.rec.feeCents, toUsd.errors], ['in', 'cash', 0, []]);
+  const income = buildOntopRecord({ ...p, type: 'income', accountId: 'ontop' });
+  assertDeep([income.store, income.rec.type, income.rec.usdCents, income.rec.amount, income.rec.categoryId], ['transactions', 'income', 10000, 392000, 'salario']);
+  for (const type of ['expense', 'transfer', 'income']) {
+    assert(buildOntopRecord({ ...p, type, accountId: 'ontop', toAccountId: 'bank', cop: 0 }).errors.length, `${type} sin pesos`);
+    assert(buildOntopRecord({ ...p, type, accountId: 'ontop', toAccountId: 'bank', cents: 0 }).errors.length, `${type} sin dólares`);
+  }
+  assert(buildOntopRecord({ ...p, type: 'transfer', accountId: 'bank', toAccountId: 'ontop', cop: 0 }).errors.length, 'compra sin pesos');
+});
+
+test('accountBalances: un movimiento en dólares mueve la cuenta que dice; sin cuenta (registros viejos), Banco', () => {
+  const m = (p) => createUsdMove({ cents: 10000, cop: 100000, date: '2026-12-01', ...p });
+  const run = (...usdMoves) => { const { bank, nequi, cash } = accountBalances({ transactions: [], usd: usdMoves, today: '2026-12-31' }); return [bank, nequi, cash]; };
+  assertDeep(run(m({ kind: 'convert' })), [100000, 0, 0]);
+  assertDeep(run({ ...m({ kind: 'convert' }), accountId: undefined }), [100000, 0, 0]);
+  assertDeep(run(m({ kind: 'convert', accountId: 'nequi' })), [0, 100000, 0]);
+  assertDeep(run(m({ kind: 'in', accountId: 'cash' })), [0, 0, -100000]);
+  assertDeep(run(m({ kind: 'out', accountId: 'nequi' })), [0, 100000, 0]);
+  assertDeep(run(m({ kind: 'out', expenseCategoryId: 'otros' })), [0, 0, 0]);
+});
+
+test('walletOf y usdTransferRows: OnTop se muestra como cuenta y sus traslados salen en Movimientos', () => {
+  assertDeep([{ usdMoveId: 'm' }, { type: 'income', usdCents: 5 }, { type: 'expense', usdCents: 5 }, { accountId: 'nequi' }, {}].map(walletOf), ['ontop', 'ontop', 'bank', 'nequi', 'bank']);
+  const mk = (id, p) => createUsdMove({ id, cents: 100, cop: 4000, date: '2026-12-01', ...p });
+  const rows = usdTransferRows([mk('a', { kind: 'convert', accountId: 'nequi' }), mk('b', { kind: 'in' }), mk('c', { kind: 'out', expenseCategoryId: 'otros' }), mk('d', { kind: 'in', cop: 0 }), mk('e', { kind: 'convert', deleted: true })]);
+  assertDeep(rows.map((r) => [r.id, r.type, walletOf(r), r.toAccountId, r.amount]), [['a', 'transfer', 'ontop', 'nequi', 4000], ['b', 'transfer', 'bank', 'ontop', 4000]]);
+});
+
+// ---------- Avisos de seguridad y plata recibida (Bancolombia; datos inventados) ----------
+test('parseBancolombiaEmail: los avisos de seguridad se ignoran, pero nunca si mencionan dinero', () => {
+  const notices = [
+    'Bancolombia: Listo, cambiaste tu clave principal. No la compartas con nadie. ¿No fuiste tu? Llamanos al 018000912345.',
+    'Bancolombia: Listo. Actualizaste tu Correo Electronico por APP PERSONAS el 01/12/2026 a las 10:00. ¿No fuiste tu? Llamanos al 018000912345. A tu lado en cada paso',
+    'Bancolombia: Listo. Te inscribiste al servicio de Clave Dinamica por App el 01/12/2026 a las 10:00. A partir de ahora, disfruta mas seguridad al mover tu plata. ¿No fuiste tu? llamanos al 018000912345.',
+    'Bancolombia: Muy bien. Inscribiste la cuenta de un tercero desde la Sucursal Virtual. Si no fuiste tú, llámanos.',
+  ];
+  for (const n of notices) {
+    assertEqual(parseBancolombiaEmail(n).reason, 'ignored', n);
+    for (const extra of [' Valor: $5,000.00', ' Valor: COP 5,000', ' Fueron 5.000 pesos.']) assertEqual(parseBancolombiaEmail(n + extra).reason, 'unrecognized', n + extra);
+  }
+  assertEqual(parseBancolombiaEmail(notices[1].replace('¿', '&iquest;')).reason, 'ignored', 'HTML con la entidad sin convertir');
+  // Una cifra antes de la fecha puede ser un monto escrito de otra forma: se avisa.
+  assertEqual(parseBancolombiaEmail('Bancolombia: Listo. Pagaste tu Factura 50,000 por APP PERSONAS el 01/12/2026 a las 10:00. ¿No fuiste tu?').reason, 'unrecognized');
+});
+
+const MAIL_RECEIVED = 'Bancolombia: Recibiste un Pago de Prueba por $ 343,000.00 en tu cuenta *1234 el 26/12/26 a las 09:15. Estamos contigo. Llamanos al 018000912345';
+const receivedItem = (messageId = 'r1') => inboxItem(parseBancolombiaEmail(MAIL_RECEIVED), { messageId, receivedAt: '2026-12-26T14:15:00Z' });
+
+test('plata recibida: se propone como ingreso y el buzón la guarda sin `amount` (las versiones anteriores la saltan)', () => {
+  const p = parseBancolombiaEmail(MAIL_RECEIVED);
+  assertDeep([p.ok, p.kind, p.amount, p.date, p.accountMask, p.description], [true, 'received', 343000, '2026-12-26', '1234', 'Pago de Prueba']);
+  const it = receivedItem();
+  assertDeep([it.cop, 'amount' in it], [343000, false]);
+  const [t] = inboxToTransactions({ items: [it] }, { categories: fx.categories }).txs;
+  assertDeep([t.id, t.type, t.amount, t.accountId, t.categoryId, t.tags[1]], ['mail:r1', 'income', 343000, 'bank', 'otros-ingresos', 'origen:pago-de-prueba']);
+});
+
+test('plata recibida: no se propone si ya está registrada como ingreso, traslado al Banco o conversión de OnTop', () => {
+  const run = (ctx) => inboxToTransactions({ items: [receivedItem()] }, { categories: fx.categories, ...ctx }).txs.length;
+  const tx = (p) => createTransaction({ type: 'income', amount: 343000, date: '2026-12-26', ...p });
+  assertEqual(run({ transactions: [tx({ accountId: 'bank' })] }), 0, 'ingreso a mano');
+  assertEqual(run({ transactions: [tx({ type: 'transfer', accountId: 'nequi', toAccountId: 'bank' })] }), 0, 'traslado al Banco');
+  assertEqual(run({ transactions: [tx({ type: 'transfer', accountId: 'bank', toAccountId: 'nequi' })] }), 1, 'traslado desde el Banco');
+  assertEqual(run({ transactions: [tx({ usdCents: 10000 })] }), 1, 'un salario en OnTop no llegó al Banco');
+  assertEqual(run({ transactions: [tx({ accountId: 'nequi' })] }), 1, 'ingreso en otra cuenta');
+  const conv = (p) => createUsdMove({ kind: 'convert', cents: 10000, cop: 343001, date: '2026-12-23', ...p });
+  assertEqual(run({ usd: [conv({})] }), 0, 'conversión ±1 peso, 3 días antes');
+  assertEqual(run({ usd: [conv({ cop: 343002 })] }), 1, 'otro monto');
+  assertEqual(run({ usd: [conv({ date: '2026-12-15' })] }), 1, 'otra fecha');
+  assertEqual(run({ usd: [conv({ accountId: 'nequi' })] }), 1, 'llegó a Nequi');
+  assertEqual(run({ usd: [conv({ deleted: true })] }), 1, 'borrada');
+  assertEqual(inboxToTransactions({ items: [receivedItem('r1'), receivedItem('r2')] }, { categories: fx.categories, usd: [conv({})] }).txs.length, 1, 'una conversión tapa un solo correo');
+  assertEqual(run({ existingIds: new Set(['mail:r1']) }), 0, 'ya guardada (o borrada) con el id del correo');
+});
+
+// ---------- Correos de OnTop (datos inventados) ----------
+const ontopMail = ({ order = '1111111', sent = '100.00', fee = '2.00', cop = '343000.00', date = '24/12/26 18:09', bank = 'Bancolombia' } = {}) =>
+  `Your money is on its way\nTransfer [${order}] is in motion. Expected arrival: Dec 25, 2026.\nPayment details\nAmount sent ${sent} USD\n${fee ? `Transaction fee ${fee} USD\n` : ''}${cop ? `Amount to be received ${cop} COP\n` : ''}Transaction date ${date}\nExpected arrival date Dec 25, 2026\nTransaction order ${order}\nRecipient details\nAccount holder ABC**** DEF****\nBank name ${bank}\nNeed help? Contact us`;
+const ONTOP_FAILED = 'Your transfer needs another try. We could not complete it. Your full amount is already back in your account. Transaction order 1111111 Contact us';
+const ONTOP_MAIL = { id: 5, from: 'OnTop <notifications@getontop.com>', authResults: 'mx.google.com; dkim=pass header.i=@getontop.com; dmarc=pass header.from=getontop.com', receivedAt: '2026-12-24T23:10:00Z' };
+const ontop = (text, over = {}) => classifyMail({ ...ONTOP_MAIL, text, ...over });
+
+test('parseOntopEmail: envío completo, sin comisión ni pesos, y sin datos indispensables', () => {
+  assertDeep(parseOntopEmail(ontopMail()), { ok: true, order: '1111111', failed: false, usdCents: 10000, feeCents: 200, cop: 343000, date: '2026-12-24', time: '18:09', bank: 'Bancolombia' });
+  const llave = parseOntopEmail(ontopMail({ fee: '', cop: '', bank: '' }));
+  assertDeep([llave.ok, llave.usdCents, llave.feeCents, llave.cop, llave.bank], [true, 10000, 0, null, null]);
+  assertEqual(parseOntopEmail(ontopMail({ sent: '1,250.50' })).usdCents, 125050);
+  assertEqual(parseOntopEmail(ontopMail({ bank: 'NEQUI' })).bank, 'Nequi');
+  assertEqual(parseOntopEmail(ontopMail().replace(/ USD/g, ' EUR')).reason, 'unrecognized');
+  assertEqual(parseOntopEmail(ontopMail({ date: '31/02/26' })).reason, 'unrecognized');
+  assertEqual(parseOntopEmail(ontopMail().replace('Transaction order 1111111', '')).reason, 'unrecognized');
+  assertDeep([parseOntopEmail(ONTOP_FAILED).failed, parseOntopEmail(ONTOP_FAILED).order], [true, '1111111']);
+  for (const t of ['Your payment has arrived. Log in to see it.', 'New bank account added', '', null]) assertEqual(parseOntopEmail(t).reason, 'ignored');
+});
+
+test('classifyMail: OnTop exige remitente y dominio autenticado; lo que no es un envío se ignora sin alarma', () => {
+  assertEqual(ontop(ontopMail()).item.id, 'ontop-1111111');
+  assert(!('amount' in ontop(ontopMail()).item), 'sin amount: las versiones anteriores lo saltan');
+  assert(!JSON.stringify(ontop(ontopMail()).item).includes('ABC'), 'el titular no se guarda');
+  assertEqual(ontop('Security alert: new login').entry.reason, 'ignored');
+  assertEqual(ontop('Security alert', { authResults: 'dmarc=fail' }).entry.reason, 'ignored');
+  assertEqual(ontop(ontopMail(), { authResults: 'mx.google.com; dkim=pass header.i=@evilgetontop.com; dmarc=fail header.from=getontop.com' }).entry.reason, 'auth');
+  assertEqual(ontop(ontopMail(), { authResults: 'mx.google.com; dkim=pass header.i=@getontop.com.evil.co' }).entry.reason, 'auth');
+  assertEqual(ontop(ontopMail(), { from: 'support@getontop.com' }).entry.reason, 'ignored');
+  assertEqual(ontop(ontopMail(), { from: 'notifications@getontop.com.evil.co' }).entry.reason, 'sender');
+  assertEqual(ontop('Amount sent 100.00 USD').entry.reason, 'unrecognized');
+  assertEqual(mergeInbox(null, { unrecognized: [ontop('Amount sent 100.00 USD').entry] }, '2026-12-25T00:00:00Z').addedUnrecognized, 1);
+});
+
+test('mergeInbox: varios correos de una orden son una entrada; un fallo la anula y un reintento la revive', () => {
+  const at = (text, receivedAt) => ontop(text, { receivedAt }).item;
+  const NOW = '2026-12-26T00:00:00.000Z';
+  const partial = at(ontopMail({ cop: '', fee: '' }), '2026-12-24T10:00:00Z');
+  const full = at(ontopMail(), '2026-12-24T12:00:00Z');
+  const first = mergeInbox(null, { items: [partial, full] }, NOW);
+  assertDeep([first.added, first.inbox.items.length, first.inbox.items[0].cop, first.inbox.items[0].feeCents], [1, 1, 343000, 200]);
+  assertEqual(mergeInbox(first.inbox, { items: [partial, full] }, NOW).changed, false, 'releer los mismos correos no cambia nada');
+  const failed = mergeInbox(first.inbox, { items: [partial, full, at(ONTOP_FAILED, '2026-12-25T10:00:00Z')] }, NOW);
+  assertDeep([failed.changed, failed.added, failed.addedUnrecognized, failed.inbox.items[0].failed, failed.inbox.items[0].usdCents], [true, 0, 0, true, 10000]);
+  assertEqual(inboxToTransactions(failed.inbox, {}).txs.length, 0, 'el pendiente fallido no se propone');
+  assertEqual(mergeInbox(failed.inbox, { items: [full] }, NOW).inbox.items[0].failed, true, 'un correo anterior no lo revive');
+  const retry = mergeInbox(failed.inbox, { items: [at(ontopMail(), '2026-12-25T15:00:00Z')] }, NOW);
+  assertEqual(inboxToTransactions(retry.inbox, {}).txs.length, 1, 'un reintento posterior sí');
+});
+
+test('mergeInbox: una corrida diaria con retrasos de varios días no pierde ni repite correos', () => {
+  const mails = Array.from({ length: 20 }, (_, i) => ({ id: `d${i}`, receivedAt: new Date(Date.UTC(2026, 11, 1 + i, 15)).toISOString(), amount: 1000 }));
+  let inbox = null;
+  let added = 0;
+  for (const day of [2, 3, 9, 10, 16, 21]) {   // huecos de hasta 6 días entre corridas
+    const now = Date.UTC(2026, 11, day, 1, 23);
+    const seen = mails.filter((m) => Date.parse(m.receivedAt) <= now && Date.parse(m.receivedAt) > now - 7 * 86400000);
+    const r = mergeInbox(inbox, { items: seen }, new Date(now).toISOString());
+    inbox = r.inbox;
+    added += r.added;
+  }
+  assertDeep([added, inbox.items.length, new Set(inbox.items.map((x) => x.id)).size], [20, 20, 20]);
+});
+
+test('envíos de OnTop: Bancolombia es traslado al Banco; otro banco, gasto; sin pesos quedan por completar', () => {
+  const draft = (over) => inboxToTransactions({ items: [ontop(ontopMail(over)).item] }, {}).txs[0];
+  const own = draft();
+  assertDeep([own.id, own.type, own.accountId, own.toAccountId, own.usdCents, own.feeCents, own.amount, own.date], ['mail:ontop-1111111', 'transfer', 'ontop', 'bank', 10000, 200, 343000, '2026-12-24']);
+  assertDeep([draft({ bank: 'Davivienda' }).type, draft({ bank: 'Davivienda' }).description], ['expense', 'Envío desde OnTop a Davivienda']);
+  const llave = draft({ bank: '', cop: '', fee: '' });
+  assertDeep([llave.type, llave.toAccountId, llave.amount], [null, null, 0], 'sin banco: hay que elegir');
+  const noCop = draft({ cop: '' });
+  assertDeep([noCop.type, noCop.toAccountId, noCop.usdCents, noCop.feeCents, noCop.amount], ['transfer', 'bank', 10000, 200, 0], 'Bancolombia con comisión y sin pesos');
+  assertEqual(feeCopFor({ cents: 10000, feeCents: 200, cop: 343000 }), 7000);   // US$ 2 a 3.500
+  assertEqual(feeCopFor({ cents: 10000, feeCents: 0, cop: 343000 }), 0);
+});
+
+test('envío de OnTop y "Recibiste" con centavos, dos minutos después: un solo traslado y ningún ingreso', () => {
+  for (const cents of ['49', '50', '51', '99']) {
+    const send = ontop(ontopMail({ cop: `343000.${cents}`, date: '26/12/26 09:13' }), { receivedAt: '2026-12-26T14:13:00Z' });
+    const got = classifyMail({ id: 'r1', from: FROM_OK, authResults: AUTH_OK, text: MAIL_RECEIVED.replace('343,000.00', `343,000.${cents}`), receivedAt: '2026-12-26T14:15:00Z' });
+    const { inbox } = mergeInbox(null, { items: [got.item, send.item] }, '2026-12-27T01:23:00.000Z');
+    const r = inboxToTransactions(inbox, { categories: fx.categories });
+    assertDeep([r.txs.map((t) => [t.id, t.type, t.toAccountId]), r.matched], [[['mail:ontop-1111111', 'transfer', 'bank']], 1], `centavos ${cents}`);
+    const b = r.txs[0];
+    const { rec, errors } = buildOntopRecord({ id: b.id, type: b.type, accountId: b.accountId, toAccountId: b.toAccountId, cents: b.usdCents, cop: b.amount, feeCents: b.feeCents, feeCop: feeCopFor({ cents: b.usdCents, feeCents: b.feeCents, cop: b.amount }), date: b.date });
+    assertDeep([errors, inboxToTransactions(inbox, { categories: fx.categories, usd: [rec], existingIds: new Set([rec.id]) }).txs.length], [[], 0], 'tras registrarlo no queda nada');
+  }
+});
+
+test('envíos de OnTop: no duplican lo registrado a mano ni la plata que llega a Bancolombia', () => {
+  const send = ontop(ontopMail()).item;
+  const run = (items, ctx = {}) => inboxToTransactions({ items }, { categories: fx.categories, ...ctx });
+  const move = (p) => createUsdMove({ id: 'm', kind: 'convert', cents: 10000, cop: 343000, date: '2026-12-24', ...p });
+  assertEqual(run([send], { usd: [move({ date: '2026-12-22', cop: 350000 })] }).txs.length, 0, 'mismos dólares, pesos estimados');
+  assertEqual(run([send], { usd: [move({ cop: 0, kind: 'out' })] }).txs.length, 0, 'mismos dólares, sin pesos');
+  assertEqual(run([send], { usd: [move({ cop: 250000 })] }).txs.length, 1, 'mismos dólares, pesos muy distintos');
+  assertEqual(run([send], { usd: [move({ cents: 9800, date: '2026-12-28' })] }).txs.length, 0, 'mismos pesos');
+  assertEqual(run([send], { usd: [move({ kind: 'out', expenseCategoryId: 'otros' })] }).txs.length, 0, 'registrado como gasto');
+  assertEqual(run([send], { usd: [move({ kind: 'in' })] }).txs.length, 1, 'una entrada no es un envío');
+  assertEqual(run([send], { usd: [move({ id: 'mail:ontop-222222' })] }).txs.length, 1, 'otra orden del mismo monto');
+  assertDeep(run([receivedItem(), send]).txs.map((t) => t.id), ['mail:ontop-1111111'], 'el pendiente tapa lo recibido');
+  const registered = { usd: [move({ id: 'mail:ontop-1111111' })], existingIds: new Set(['mail:ontop-1111111']) };
+  assertEqual(run([receivedItem(), send], registered).txs.length, 0, 'registrado también');
+  assertDeep(run([receivedItem(), { ...send, failed: true }]).txs.map((t) => t.id), ['mail:r1'], 'uno fallido no tapa nada');
+  assertDeep(run([{ ...send, failed: true }], registered).returned, ['mail:ontop-1111111'], 'registrado y devuelto: se avisa');
+  assertDeep(run([{ ...send, failed: true }], { existingIds: registered.existingIds }).returned, [], 'ya quitado');
 });
 
 run();

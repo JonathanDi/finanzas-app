@@ -2,13 +2,14 @@
 
 import * as store from '../store.js';
 import { parseQuickEntry, suggestCategory, normalize } from '../categorizer.js';
-import { TX, LOAN, LOAN_CATEGORY, ACCOUNTS, DEFAULT_ACCOUNT, ACCOUNT_IDS, accountOf, accountName, createTransaction, validateTransaction, todayStr, gmfId, gmfAmount, gmfApplies, GMF_CATEGORY } from '../model.js';
-import { loanStatus } from '../analytics.js';
+import { TX, LOAN, LOAN_CATEGORY, WALLETS, ACCOUNTS, ONTOP, buildOntopRecord, parseUsdCents, DEFAULT_ACCOUNT, ACCOUNT_IDS, accountOf, accountName, budgetMonthOf, createTransaction, validateTransaction, todayStr, gmfId, gmfAmount, gmfApplies, GMF_CATEGORY } from '../model.js';
+import { loanStatus, usdAccount } from '../analytics.js';
 import { createTemplate, templateToTransaction } from '../recurring.js';
-import { openConvert } from './usd.js';
-import { esc, number, money } from '../format.js';
+import { saveMove, removeMove, feeFieldsHtml, bindFee, trackTrm, rateLines, balanceNote } from './usd.js';
+import { esc, number, money, usd, usdPlain } from '../format.js';
 import { GMF_KEY } from './mailinbox.js';
-import { openSheet, closeSheet, sheetHeader, toast, confirmDialog, parseMoney, bindMoneyInput, readLocal, writeLocal } from './components.js';
+import { monthFieldsHtml, bindMonthFields, countNote } from './monthfield.js';
+import { openSheet, closeSheet, sheetHeader, toast, confirmDialog, parseMoney, bindMoneyInput, moneyInputHtml, readLocal, writeLocal } from './components.js';
 
 const FALLBACK_CAT = { [TX.EXPENSE]: 'otros', [TX.INCOME]: 'otros-ingresos', [TX.TRANSFER]: 'transferencia' };
 const LAST_ACCOUNT_KEY = 'finanzas.lastAccount';
@@ -40,18 +41,23 @@ function sortedCategories(data, type) {
  * @param {object} opts
  * @param {object} opts.data  datos cargados por app.js
  * @param {object} [opts.tx]  movimiento a editar
- * @param {object} [opts.prefill] {type, amount, description, categoryId, date, loanId}
+ * @param {object} [opts.prefill] {type, amount, description, categoryId, date, loanId, countMonth}
  *   (p. ej. "Lo compré" en Deseos o "Registrar pago" en Préstamos)
  */
 export function openQuickAdd({ data, tx = null, prefill = {} }) {
   const editing = !!tx;
   const init = tx || prefill;
   const lastAccount = readLocal(LAST_ACCOUNT_KEY, DEFAULT_ACCOUNT);
+  // OnTop se ofrece como una cuenta más al crear. Un movimiento en pesos ya guardado no se pasa a dólares al editarlo:
+  // vive en otro store (los de OnTop se editan en su hoja, ver usd.js).
+  const wallets = editing ? ACCOUNTS : WALLETS;
+  const walletIds = wallets.map((a) => a.id);
+  let balanceCents = editing ? 0 : usdAccount({ moves: data.usd, transactions: data.transactions }).balanceCents;
   const st = {
     type: init.type === TX.INCOME || init.type === TX.TRANSFER ? init.type : TX.EXPENSE,
     // Cuenta del movimiento (en un traslado, la de origen): la que trae, si no la última que usaste.
-    accountId: ACCOUNT_IDS.includes(init.accountId) ? init.accountId : (editing ? accountOf(init) : (ACCOUNT_IDS.includes(lastAccount) ? lastAccount : DEFAULT_ACCOUNT)),
-    toAccountId: ACCOUNT_IDS.includes(init.toAccountId) ? init.toAccountId : null,
+    accountId: walletIds.includes(init.accountId) ? init.accountId : (editing ? accountOf(init) : (ACCOUNT_IDS.includes(lastAccount) ? lastAccount : DEFAULT_ACCOUNT)),
+    toAccountId: walletIds.includes(init.toAccountId) ? init.toAccountId : null,
     categoryId: init.categoryId || null,
     manualCat: !!init.categoryId,
     manualType: editing || !!init.type,
@@ -60,7 +66,10 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     parsedDesc: init.description || '',
     loanId: init.loanId || null,
     loanTouched: !!init.loanId,
+    copAuto: true,   // con OnTop: el valor en pesos sale de la TRM hasta que se escribe a mano
   };
+  /** ¿OnTop es una de las cuentas? Entonces el monto va en dólares, con su valor en pesos al lado. */
+  const ontop = () => st.accountId === ONTOP.id || (st.type === TX.TRANSFER && st.toAccountId === ONTOP.id);
   // Préstamos que se pueden vincular (con saldo), según la categoría elegida.
   const loans = loanStatus({ loans: data.loans || [], transactions: data.transactions, today: todayStr() });
 
@@ -73,18 +82,24 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
         <button type="button" data-type="expense">Gasto</button>
         <button type="button" data-type="income">Ingreso</button>
         <button type="button" data-type="transfer" title="Pasar plata de una cuenta a otra (no cuenta como ingreso ni gasto)">Traslado</button>
-        ${editing ? '' : '<button type="button" data-type="convert" title="Convertir dólares a pesos (no cuenta como ingreso ni gasto)">Divisa</button>'}
       </div>
       ${!editing && templates.length ? `<div class="field">
         <span class="field-label" id="qa-tpl-label">Plantillas (1 toque)</span>
         <div class="chips tpl-chips" role="group" aria-labelledby="qa-tpl-label">${templates.map((t) => `
           <button type="button" class="chip tpl ${t.type}" data-tpl="${esc(t.id)}">${esc(data.catMap.get(t.categoryId)?.icon || '')} ${esc(t.name)} · ${esc(money(t.amount))}</button>`).join('')}</div>
       </div>` : ''}
-      <div class="amount-wrap">
+      <div class="amount-wrap" data-cop-amount>
         <label for="qa-amount" class="cur">$</label>
         <input id="qa-amount" class="amount-input" type="text" inputmode="numeric" pattern="[0-9.]*" autocomplete="off"
           enterkeyhint="next" placeholder="0" aria-label="Monto" value="${init.amount ? number(init.amount) : ''}">
       </div>
+      ${editing ? '' : `<div class="usd-amount" data-ontop hidden>
+        <div class="amount-wrap">
+          <label for="qa-usd" class="cur">US$</label>
+          <input id="qa-usd" class="amount-input" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" placeholder="0" aria-label="Monto en dólares">
+        </div>
+        <small class="hint" data-avail></small>
+      </div>`}
       <label class="field">
         <span>Descripción</span>
         <input id="qa-desc" class="input" type="text" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done"
@@ -98,6 +113,11 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
         <span class="field-label" id="qa-to-label">Hacia</span>
         <div class="chips to-chips" role="group" aria-labelledby="qa-to-label"></div>
       </div>
+      ${editing ? '' : `<div class="form-grid ontop-box" data-ontop hidden>
+        <label class="field"><span data-cop-label></span>${moneyInputHtml({ name: 'cop' })}<small class="hint" data-est></small></label>
+        <p class="plan-line" data-rate></p>
+        <details data-fee><summary>Comisión de OnTop (opcional)</summary>${feeFieldsHtml({ feeCents: 0, feeCop: 0 })}</details>
+      </div>`}
       <div class="field" data-cat-field>
         <span class="field-label" id="qa-cat-label">Categoría</span>
         <div class="chips cat-chips" role="group" aria-labelledby="qa-cat-label"></div>
@@ -112,9 +132,10 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
           <button type="button" class="chip" data-date="today">Hoy</button>
           <button type="button" class="chip" data-date="yesterday">Ayer</button>
           <button type="button" class="chip" data-date="daybefore">Anteayer</button>
-          <input id="qa-date" class="input date-input" type="date" aria-label="Fecha" value="${esc(init.date || todayStr())}">
+          <input id="qa-date" name="date" class="input date-input" type="date" aria-label="Fecha" value="${esc(init.date || todayStr())}">
         </div>
       </div>
+      ${monthFieldsHtml()}
       ${editing ? '' : `<div class="check-row" data-check-row>
         <label class="check"><input type="checkbox" id="qa-recurring"> Repetir mensualmente</label>
         <label class="check"><input type="checkbox" id="qa-template"> Guardar como plantilla</label>
@@ -145,9 +166,23 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   // Al editar refleja lo que ya hay; al crear, la última elección.
   gmfEl.checked = editing ? hadGmf : readLocal(GMF_KEY) === '1';
 
+  // A qué mes cuenta. En un traslado con OnTop solo cuenta la comisión.
+  const monthFields = bindMonthFields(root, {
+    data, countMonth: init.countMonth || null, recurringId: tx?.recurringId || null, selfId: tx?.id || null,
+    current: () => {
+      const transfer = st.type === TX.TRANSFER;
+      return {
+        type: transfer ? TX.EXPENSE : st.type, date: dateEl.value, categoryId: transfer ? null : st.categoryId || FALLBACK_CAT[st.type],
+        description: st.amountAuto ? st.parsedDesc : descEl.value, amount: parseMoney(inUsd ? form.elements.cop.value : amountEl.value),
+        visible: !transfer || (ontop() && feeCentsNow() > 0), label: transfer ? 'La comisión cuenta para' : 'Cuenta para',
+      };
+    },
+  });
+
   function paintGmf() {
+    monthFields.paint();
     const amount = parseMoney(amountEl.value);
-    const applies = st.accountId === 'bank' && (st.type === TX.EXPENSE || st.type === TX.TRANSFER) && !tx?.usdMoveId && st.categoryId !== GMF_CATEGORY;
+    const applies = !ontop() && st.accountId === 'bank' && (st.type === TX.EXPENSE || st.type === TX.TRANSFER) && !tx?.usdMoveId && st.categoryId !== GMF_CATEGORY;
     root.querySelector('[data-gmf]').style.display = applies ? '' : 'none';
     root.querySelector('[data-gmf-label]').textContent = `Registrar 4x1000${gmfAmount(amount) ? ` (${money(gmfAmount(amount))})` : ''}`;
   }
@@ -159,8 +194,6 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     form.dataset.type = st.type;
     const transfer = st.type === TX.TRANSFER;
     catField.style.display = transfer ? 'none' : '';
-    const checks = root.querySelector('[data-check-row]');
-    if (checks) checks.style.display = transfer ? 'none' : '';
     toField.style.display = transfer ? '' : 'none';
     root.querySelector('#qa-acct-label').textContent = transfer ? 'Desde' : 'Cuenta';
     if (transfer) { loanField.style.display = 'none'; descEl.placeholder = 'ej. Retiro cajero (opcional)'; }
@@ -170,12 +203,116 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
 
   /** Cuenta (o "Desde") y, en un traslado, "Hacia": la de destino no puede ser la de origen. */
   function paintAccounts() {
-    paintGmf();
     const chip = (a, selected, attr) => `<button type="button" class="chip" ${attr}="${a.id}" aria-pressed="${selected}"><span aria-hidden="true">${a.icon}</span>${esc(a.name)}</button>`;
-    acctEl.innerHTML = ACCOUNTS.map((a) => chip(a, a.id === st.accountId, 'data-acct')).join('');
-    if (st.type !== TX.TRANSFER) return;
-    if (!st.toAccountId || st.toAccountId === st.accountId) st.toAccountId = ACCOUNTS.find((a) => a.id !== st.accountId).id;
-    toEl.innerHTML = ACCOUNTS.filter((a) => a.id !== st.accountId).map((a) => chip(a, a.id === st.toAccountId, 'data-to')).join('');
+    acctEl.innerHTML = wallets.map((a) => chip(a, a.id === st.accountId, 'data-acct')).join('');
+    if (st.type === TX.TRANSFER) {
+      if (!st.toAccountId || st.toAccountId === st.accountId) st.toAccountId = wallets.find((a) => a.id !== st.accountId).id;
+      toEl.innerHTML = wallets.filter((a) => a.id !== st.accountId).map((a) => chip(a, a.id === st.toAccountId, 'data-to')).join('');
+    }
+    paintOntop();
+    paintGmf();
+  }
+
+  /* ---------- OnTop: monto en dólares + valor en pesos ---------- */
+
+  const usdEl = root.querySelector('#qa-usd');
+  const copEl = form.elements.cop;
+  const feeBox = root.querySelector('[data-fee]');
+  let trm = null;        // TRM de la fecha; se consulta la primera vez que se elige OnTop
+  let feePaint = null;
+  let inUsd = false;     // la hoja está mostrando el monto en dólares
+
+  /** Muestra u oculta los campos de dólares y, al cambiar de moneda, lleva lo ya escrito. */
+  function paintOntop() {
+    if (editing) return;
+    const on = ontop();
+    root.querySelectorAll('[data-ontop]').forEach((el) => { el.hidden = !on; });
+    root.querySelector('[data-cop-amount]').hidden = on;
+    root.querySelector('[data-check-row]').style.display = on || st.type === TX.TRANSFER ? 'none' : '';   // una plantilla es en pesos
+    if (on && !inUsd) {
+      if (st.amountAuto) {   // "almuerzo 17000" o el monto de la última vez: son pesos
+        copEl.value = amountEl.value;
+        st.copAuto = false;
+        descEl.value = st.parsedDesc;
+        st.amountAuto = false;
+      } else if (amountEl.value && !usdEl.value) usdEl.value = usdPlain(parseMoney(amountEl.value) * 100);   // el número escrito pasa a ser US$
+      trm = trm || trackTrm(form, () => paintRate());
+    } else if (!on && inUsd) amountEl.value = copEl.value || amountEl.value;
+    inUsd = on;
+    if (!on) return;
+    const from = st.accountId === ONTOP.id;
+    const transfer = st.type === TX.TRANSFER;
+    root.querySelector('.usd-amount .amount-wrap').className = `amount-wrap ${transfer ? '' : st.type}`;
+    root.querySelector('[data-cop-label]').textContent = !transfer ? `Valor en pesos (${st.type === TX.INCOME ? 'cuenta como ingreso' : 'cuenta en el presupuesto'})`
+      : from ? `Pesos que llegan a ${accountName(st.toAccountId)}` : `Pesos que salen de ${accountName(st.accountId)}`;
+    feeBox.hidden = !from || st.type === TX.INCOME;
+    paintRate();
+  }
+
+  const feeCentsNow = () => (feeBox.hidden ? 0 : parseUsdCents(form.elements.feeCents.value));
+
+  function paintRate() {
+    if (!inUsd) return;
+    const cents = parseUsdCents(usdEl.value);
+    const fee = feeCentsNow();
+    const transfer = st.type === TX.TRANSFER;
+    // En un traslado los pesos son los que de verdad llegaron o salieron: se escriben, no se estiman.
+    if (st.copAuto) copEl.value = !transfer && trm.value && cents > fee ? number(Math.round((cents - fee) / 100 * trm.value)) : '';
+    feePaint();
+    monthFields.paint();
+    const lines = rateLines({ trm: trm.value, cents, fee, cop: parseMoney(copEl.value) });
+    root.querySelector('[data-rate]').innerHTML = lines.html;
+    root.querySelector('[data-est]').textContent = transfer ? lines.est : 'Se calcula con la TRM de la fecha; puedes corregirlo.';
+    const avail = root.querySelector('[data-avail]');
+    const spends = st.accountId === ONTOP.id && st.type !== TX.INCOME;
+    avail.textContent = spends ? `Disponible en OnTop: ${usd(balanceCents)}${cents > balanceCents ? ' · el monto lo supera' : ''}` : `Saldo en OnTop: ${usd(balanceCents)}`;
+    avail.classList.toggle('bad', spends && cents > balanceCents);
+  }
+
+  if (!editing) {
+    bindMoneyInput(copEl);
+    feePaint = bindFee(form, root, () => {
+      const cents = parseUsdCents(usdEl.value);
+      const fee = feeCentsNow();
+      const cop = parseMoney(copEl.value);
+      return cents > fee && cop ? cop / ((cents - fee) / 100) : trm?.value || null;
+    });
+    const clearError = () => { errorsEl.textContent = ''; paintRate(); };
+    usdEl.addEventListener('input', clearError);
+    usdEl.addEventListener('blur', () => { usdEl.value = usdPlain(parseUsdCents(usdEl.value)); });
+    copEl.addEventListener('input', () => { st.copAuto = !parseMoney(copEl.value); if (!st.copAuto) clearError(); });
+    copEl.addEventListener('change', clearError);   // si se borró, se vuelve a estimar al salir del campo
+    form.elements.feeCents.addEventListener('input', clearError);
+  }
+
+  /** Guarda el movimiento con OnTop en el modelo de dólares (ver buildOntopRecord). Devuelve cómo deshacerlo, o null si hay errores. */
+  async function saveOntop() {
+    const transfer = st.type === TX.TRANSFER;
+    const cents = parseUsdCents(usdEl.value);
+    const counts = monthFields.values();
+    const built = buildOntopRecord({
+      countMonth: counts.countMonth,
+      type: st.type, accountId: st.accountId, toAccountId: st.toAccountId, cents, cop: parseMoney(copEl.value),
+      feeCents: feeCentsNow(), feeCop: feeBox.hidden ? 0 : parseMoney(form.elements.feeCop.value),
+      categoryId: st.categoryId || (st.type === TX.INCOME ? null : FALLBACK_CAT[st.type]),
+      description: descEl.value.trim() || (transfer ? `${accountName(st.accountId)} → ${accountName(st.toAccountId)}` : ''),
+      date: dateEl.value,
+    });
+    if (built.errors.length) {
+      errorsEl.textContent = built.errors.join(' ');
+      (cents ? copEl : usdEl).focus();
+      errorsEl.scrollIntoView({ block: 'nearest' });
+      return null;
+    }
+    const { rec } = built;
+    if (built.store === 'transactions') await store.put('transactions', rec);
+    else await saveMove(rec, { loanId: LOAN_DIRECTION_BY_CAT[st.categoryId] ? st.loanId : null, ...counts });
+    const cat = data.catMap.get(rec.expenseCategoryId || rec.categoryId);
+    const out = st.accountId === ONTOP.id && st.type !== TX.INCOME;
+    return {
+      msg: `${transfer ? 'Traslado' : `${cat?.icon || ''} ${cat?.name || 'Movimiento'}`.trim()} · ${usd(cents)} guardado ✓${countNote(counts.countMonth)}${balanceNote(balanceCents + (out ? -cents : cents))}`,
+      undo: () => (built.store === 'transactions' ? store.remove('transactions', rec.id) : removeMove(rec)),
+    };
   }
 
   function paintChips() {
@@ -233,9 +370,11 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
 
   function onDescription() {
     const text = descEl.value;
-    const parsed = parseQuickEntry(text);
+    // Con OnTop el monto va en dólares: un número en la descripción es solo texto.
+    const parsed = inUsd ? { amount: null, description: text } : parseQuickEntry(text);
     st.parsedDesc = parsed.description;
-    if (parsed.amount != null && (!amountEl.value || st.amountAuto)) {
+    if (inUsd) st.amountAuto = false;
+    else if (parsed.amount != null && (!amountEl.value || st.amountAuto)) {
       amountEl.value = number(parsed.amount);
       st.amountAuto = true;
     } else if (parsed.amount == null && (!amountEl.value || st.amountAuto)) {
@@ -273,6 +412,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
       description,
       // El vínculo solo tiene sentido en las categorías de préstamos.
       loanId: !transfer && LOAN_DIRECTION_BY_CAT[st.categoryId] ? st.loanId : null,
+      ...monthFields.values(),
     });
   }
 
@@ -284,13 +424,25 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     const cat = data.catMap.get(rec.categoryId);
     const tpl = createTemplate({
       name: rec.description || cat?.name, type: rec.type, amount: rec.amount, categoryId: rec.categoryId,
-      description: rec.description, accountId: rec.accountId, quick, recurring, day: Number(rec.date.slice(8, 10)), startMonth: rec.date.slice(0, 7),
+      description: rec.description, accountId: rec.accountId, quick, recurring, day: Number(rec.date.slice(8, 10)), startMonth: budgetMonthOf(rec),
     });
     const current = await store.getSetting('templates', []);
     await store.setSetting('templates', [...(Array.isArray(current) ? current : []), tpl]);
   }
 
   async function save({ another }) {
+    if (ontop()) {
+      const done = await saveOntop();
+      if (!done) return;
+      if (!another) closeSheet();
+      toast(done.msg, { actionLabel: 'Deshacer', onAction: done.undo });
+      if (another) {
+        const [moves, transactions] = await Promise.all([store.getAll('usd'), store.getAll('transactions')]);
+        balanceCents = usdAccount({ moves, transactions }).balanceCents;
+        resetForm();
+      }
+      return;
+    }
     const rec = buildTx();
     const errors = validateTransaction(rec);
     if (errors.length) {
@@ -317,24 +469,33 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     const cat = data.catMap.get(rec.categoryId);
     const what = rec.type === TX.TRANSFER ? 'Traslado' : `${cat ? `${cat.icon || ''} ${cat.name}`.trim() : 'Movimiento'}`;
     const repeats = root.querySelector('#qa-recurring')?.checked ? ' · se repetirá cada mes' : '';
-    const msg = `${what} · ${money(rec.amount)} ${editing ? 'actualizado' : 'guardado'} ✓${repeats}`;
+    const msg = `${what} · ${money(rec.amount)} ${editing ? 'actualizado' : 'guardado'} ✓${countNote(rec.countMonth)}${repeats}`;
     // Primero se cierra la hoja: un toast creado dentro del diálogo se borra al cerrarlo (y con él, Deshacer).
     if (!another) closeSheet();
     toast(msg, { actionLabel: 'Deshacer', onAction: undo });
-    if (!another) return;
-    amountEl.value = '';
-    descEl.value = '';
-    for (const id of ['#qa-recurring', '#qa-template']) { const c = root.querySelector(id); if (c) c.checked = false; }
-    Object.assign(st, { categoryId: null, manualCat: false, suggestedId: null, amountAuto: false, parsedDesc: '', loanId: null, loanTouched: false });
-    paintChips();
-    amountEl.focus();
+    if (another) resetForm();
   }
 
-  // Transferencia / cambio de divisa: no es gasto ni ingreso, así que se hace en la hoja de conversión.
+  /** Deja la hoja lista para otro movimiento (mismo tipo, cuenta, fecha y mes al que cuenta). */
+  function resetForm() {
+    amountEl.value = '';
+    descEl.value = '';
+    usdEl.value = '';
+    copEl.value = '';
+    form.elements.feeCents.value = '';
+    form.elements.feeCop.value = '';
+    form.elements.feeCop.dispatchEvent(new Event('input'));
+    for (const id of ['#qa-recurring', '#qa-template']) { const c = root.querySelector(id); if (c) c.checked = false; }
+    Object.assign(st, { categoryId: null, manualCat: false, suggestedId: null, amountAuto: false, parsedDesc: '', loanId: null, loanTouched: false, copAuto: true });
+    monthFields.reset();
+    paintAccounts();
+    paintChips();
+    (inUsd ? usdEl : amountEl).focus();
+  }
+
   root.querySelector('.seg.type').addEventListener('click', (e) => {
     const b = e.target.closest('[data-type]');
     if (!b) return;
-    if (b.dataset.type === 'convert') { closeSheet(); openConvert(data); return; }
     st.manualType = true;
     setType(b.dataset.type);
   });
@@ -358,10 +519,12 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     paintChips();
   });
   loanSel.addEventListener('change', () => { st.loanId = loanSel.value || null; st.loanTouched = true; });
-  root.querySelector('[data-date="today"]').addEventListener('click', () => { dateEl.value = todayStr(); paintDate(); });
-  root.querySelector('[data-date="yesterday"]').addEventListener('click', () => { dateEl.value = yesterdayStr(); paintDate(); });
-  root.querySelector('[data-date="daybefore"]').addEventListener('click', () => { dateEl.value = dayBeforeYesterdayStr(); paintDate(); });
-  dateEl.addEventListener('change', paintDate);
+  // Avisa con `change`: la TRM de la fecha se vuelve a consultar.
+  const setDate = (v) => { dateEl.value = v; dateEl.dispatchEvent(new Event('change')); };
+  root.querySelector('[data-date="today"]').addEventListener('click', () => setDate(todayStr()));
+  root.querySelector('[data-date="yesterday"]').addEventListener('click', () => setDate(yesterdayStr()));
+  root.querySelector('[data-date="daybefore"]').addEventListener('click', () => setDate(dayBeforeYesterdayStr()));
+  dateEl.addEventListener('change', () => { paintDate(); monthFields.paint(); });
   amountEl.addEventListener('input', () => {
     paintGmf();
     st.amountAuto = false;
@@ -379,7 +542,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
     const b = e.target.closest('[data-tpl]');
     if (!b) return;
     const t = templates.find((x) => x.id === b.dataset.tpl);
-    const saved = await store.put('transactions', templateToTransaction({ ...t, accountId: t.accountId || st.accountId }, { id: undefined, date: todayStr() }));
+    const saved = await store.put('transactions', templateToTransaction({ ...t, accountId: t.accountId || (st.accountId === ONTOP.id ? DEFAULT_ACCOUNT : st.accountId) }, { id: undefined, date: todayStr() }));
     closeSheet();
     toast(`${t.name} registrado ✓`, { actionLabel: 'Deshacer', onAction: () => store.remove('transactions', saved.id) });
   });
@@ -406,5 +569,5 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
   paintDate();
   // Una categoría preseleccionada puede quedar fuera de la vista de los chips: mostrarla.
   if (st.categoryId) chipsEl.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' });
-  (editing ? descEl : amountEl).focus();
+  (editing ? descEl : inUsd ? usdEl : amountEl).focus();
 }

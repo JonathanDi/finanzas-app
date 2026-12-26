@@ -5,12 +5,14 @@
 //   QR       "…pagaste $16,200.00 por codigo QR desde tu cuenta *1234 a la llave 0011223344 el 11/12/2026 a las 20:56."
 //   Tarjeta  "…Compraste $271.215,00 en EXITO WOW VILLAMAYOR con tu T.Deb *5678, el 06/12/2026 a las 18:06."
 //   Transf.  "…Transferiste $50,000.00 desde tu cuenta *1234 a la cuenta *9876543210 el 11/12/26 a las 20:56."
-// Los avisos que no son movimientos (p. ej. inscripción de una cuenta de un tercero) devuelven reason 'ignored'.
-// Todo lo demás (retiros, abonos recibidos…) devuelve {ok:false, reason:'unrecognized'}: nunca se inventa un
+//   Recibido "…Recibiste un Pago de Prueba por $ 50,000.00 en tu cuenta *1234 el 11/12/26 a las 20:56."
+// Los avisos que no son movimientos (inscribir una cuenta, cambiar la clave…) devuelven reason 'ignored', salvo que
+// mencionen dinero. Todo lo demás (retiros, otros abonos…) devuelve {ok:false, reason:'unrecognized'}: nunca se inventa un
 // movimiento a partir de un texto que no se entiende.
 
-import { TX, createTransaction, accountName, ACCOUNT_IDS } from './model.js';
+import { TX, USD, ONTOP, createTransaction, accountName, accountOf, ACCOUNT_IDS } from './model.js';
 import { normalize, suggestCategory } from './categorizer.js';
+import { ONTOP_DOMAIN, isOntopDomain, isOntopSender, parseOntopEmail, ontopItem, mergeOntopItem, toBank } from './ontop.js';
 
 export const SENDER_DOMAIN = 'notificacionesbancolombia.com';
 export const MAIL_TAG = 'bancolombia';
@@ -51,15 +53,25 @@ const titleCase = (s) => s.toLowerCase().replace(/(^|[\s\-/.])(\p{L})/gu, (_, se
 const WHEN = String.raw`(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})\s+a\s+las\s+(\d{1,2}):(\d{2})`;
 const QR_RE = new RegExp(String.raw`pagaste\s+\$\s*([\d.,]+)\s+por\s+c[oó]digo\s+QR\s+desde\s+tu\s+cuenta\s+\*(\d+)\s+a\s+la\s+llave\s+(\S+?)\s+el\s+${WHEN}`, 'i');
 const TRANSFER_RE = new RegExp(String.raw`transferiste\s+\$\s*([\d.,]+)\s+desde\s+tu\s+cuenta\s+\*(\d+)\s+a\s+la\s+cuenta\s+\*(\d+)\s+el\s+${WHEN}`, 'i');
-const IGNORED_RE = /cuenta\s+de\s+un\s+tercero/i;   // aviso de seguridad: no es un movimiento
-// Confirmación de un cambio pedido por ti (clave). Sin "$": un pago con el mismo pie de seguridad no debe ignorarse.
-const KEY_NOTICE_RE = /^[^$]*como\s+nos\s+lo\s+pediste[^$]*clave\s+principal[^$]*$/i;
+// "Recibiste un <concepto o quien paga> por $ …": la frase del medio se guarda tal cual, sin asumir cuál de los dos es.
+const RECEIVED_RE = new RegExp(String.raw`recibiste\s+(?:una?\s+)?([^$]{1,120}?)\s+por\s+\$\s*([\d.,]+)\s+en\s+tu\s+cuenta\s+\*(\d+)\s+el\s+${WHEN}`, 'i');
+// Avisos de seguridad: no son movimientos. Solo se ignoran si el correo no menciona dinero (MONEY_RE).
+const MONEY_RE = /\$|\b(?:COP|USD)\b|\d\s*(?:de\s+)?pesos\b/i;
+const LISTO = String.raw`^Bancolombia:\s*Listo[.,]\s*`;
+const NOTICE_RES = [
+  /cuenta\s+de\s+un\s+tercero/i,
+  /como\s+nos\s+lo\s+pediste.*clave\s+principal/i,
+  new RegExp(String.raw`${LISTO}cambiaste\s+tu\s+clave`, 'i'),
+  new RegExp(String.raw`${LISTO}\S+\s+inscribiste\s+al\s+servicio\s+de\s`, 'i'),
+  // "Listo. <verbo> tu <dato> por <canal> el <fecha>. ¿No fuiste tú?": sin cifras antes de la fecha.
+  new RegExp(String.raw`${LISTO}\S+\s+tu\s+[^\d]{1,120}?\s+por\s+[^\d]{1,80}?\s+el\s+${WHEN}[^\d]{0,12}?no\s+fuiste\s+t[uú]`, 'i'),
+];
 const CARD_RE = new RegExp(String.raw`compraste\s+\$\s*([\d.,]+)\s+en\s+(.+?)\s+con\s+tu\s+T\.\s*(Deb|Cred)\s+\*(\d+)\s*,?\s+el\s+${WHEN}`, 'i');
 
 /**
  * Extrae el movimiento de un correo de Bancolombia (texto plano del cuerpo; el HTML ya convertido a texto).
  * @param {string} text
- * @returns {{ok:true, kind:'qr'|'card'|'transfer', instrument:'account'|'debit'|'credit', amount:number, date:string,
+ * @returns {{ok:true, kind:'qr'|'card'|'transfer'|'received', instrument:'account'|'debit'|'credit', amount:number, date:string,
  *   time:string, accountMask:string, destMask:string|null, merchant:string|null, llave:string|null, description:string}
  *   | {ok:false, reason:'unrecognized'|'ignored'|'bad-amount'|'bad-date'}}
  */
@@ -88,7 +100,14 @@ export function parseBancolombiaEmail(text) {
     return finish({ kind: 'card', instrument: /^cred/i.test(type) ? 'credit' : 'debit', rawAmount, mask, merchant,
       llave: null, d, mo, y, hh, mm, description: merchant });
   }
-  return { ok: false, reason: IGNORED_RE.test(body) || KEY_NOTICE_RE.test(body) ? 'ignored' : 'unrecognized' };
+  const r = RECEIVED_RE.exec(body);
+  if (r) {
+    const [, what, rawAmount, mask, d, mo, y, hh, mm] = r;
+    const from = what.trim();
+    return finish({ kind: 'received', instrument: 'account', rawAmount, mask, merchant: from, llave: null, d, mo, y, hh, mm,
+      description: from[0].toUpperCase() + from.slice(1) });
+  }
+  return { ok: false, reason: !MONEY_RE.test(flat) && NOTICE_RES.some((re) => re.test(body)) ? 'ignored' : 'unrecognized' };
 }
 
 function finish({ kind, instrument, rawAmount, mask, destMask = null, merchant, llave, d, mo, y, hh, mm, description }) {
@@ -105,7 +124,7 @@ export function counterpartyTag(parsed) {
   if (parsed.llave) return `llave:${parsed.llave}`;
   if (parsed.destMask) return `cuenta:${parsed.destMask}`;
   const key = normalize(parsed.merchant || '').replace(/ /g, '-');
-  return key ? `comercio:${key}` : null;
+  return key ? `${parsed.kind === 'received' ? 'origen' : 'comercio'}:${key}` : null;
 }
 
 /**
@@ -141,23 +160,25 @@ export function emailToTransaction(parsed, { messageId, categories = [], transac
     }) };
   }
 
+  // Plata que llegó al Banco: ingreso. Si venía de OnTop, en la bandeja se marca como traslado (el salario ya se contó).
+  const type = parsed.kind === 'received' ? TX.INCOME : TX.EXPENSE;
   const tag = counterpartyTag(parsed);
   const prev = tag && transactions
-    .filter((t) => !t.deleted && t.type === TX.EXPENSE && (t.tags || []).includes(tag))
+    .filter((t) => !t.deleted && t.type === type && (t.tags || []).includes(tag))
     .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.createdAt).localeCompare(String(a.createdAt)))[0];
   let categoryId = prev?.categoryId || null;
   if (!categoryId && parsed.merchant) {
     // Llaves y cuentas son números: normalize() los descarta, así que solo se sugiere por texto para comercios.
-    const sg = suggestCategory(parsed.description, { categories, transactions, type: TX.EXPENSE });
+    const sg = suggestCategory(parsed.description, { categories, transactions, type });
     if (sg.categoryId && sg.confidence >= SUGGEST_TRUST) categoryId = sg.categoryId;
   }
   const tx = createTransaction({
     id: mailTxId(messageId),
-    type: TX.EXPENSE,
+    type,
     amount: parsed.amount,
     date: parsed.date,
     accountId: 'bank',
-    categoryId: categoryId || 'otros',
+    categoryId: categoryId || (type === TX.INCOME ? 'otros-ingresos' : 'otros'),
     description: parsed.description,
     tags: [MAIL_TAG, ...(tag ? [tag] : [])],
   });
@@ -178,7 +199,9 @@ export function isBancolombiaSender(from) {
 // sincronizar, la guarda en el dispositivo y la bandeja ofrece cada pago para confirmarlo. Forma del archivo:
 //   {app:'finanzas-inbox', version:1, updatedAt, items:[{id, receivedAt, kind, instrument, amount, date, time,
 //    accountMask, merchant, llave, description}], unrecognized:[{id, receivedAt, reason}]}
-// `id` = identificador estable del mensaje en Gmail (X-GM-MSGID).
+// `id` = identificador estable del mensaje en Gmail (X-GM-MSGID); en un envío de OnTop, `ontop-<orden>` (ver ontop.js).
+// Lo que no es un pago del Banco (kind 'received' y 'ontop') trae los pesos en `cop` y no en `amount`: una versión de la app
+// anterior a la v32 no los entiende y, sin `amount`, los salta en vez de proponerlos como gasto del Banco.
 
 export const INBOX_FILE = 'bancolombia-pending.json';
 const QUIET_REASONS = new Set(['ignored', 'credit-card', 'manual']);
@@ -193,7 +216,7 @@ export function inboxPathFor(syncPath = 'finanzas.json') {
 /** Entrada del buzón para un correo ya parseado y reconocido. */
 export function inboxItem(parsed, { messageId, receivedAt }) {
   const { kind, instrument, amount, date, time, accountMask, destMask = null, merchant, llave, description } = parsed;
-  return { id: String(messageId), receivedAt, kind, instrument, amount, date, time, accountMask, destMask, merchant, llave, description };
+  return { id: String(messageId), receivedAt, kind, instrument, ...(kind === 'received' ? { cop: amount } : { amount }), date, time, accountMask, destMask, merchant, llave, description };
 }
 
 /**
@@ -201,47 +224,107 @@ export function inboxItem(parsed, { messageId, receivedAt }) {
  * esté borrado: descartar un pendiente no lo hace volver), lo que no valida, las compras con tarjeta de crédito y lo
  * que ya registraste a mano: un movimiento tuyo del Banco (no importado) con el mismo tipo, monto y fecha cuenta como ese pago
  * (cada uno de los tuyos tapa un solo correo). Los de la misma tanda cuentan como historial para categorizar.
+ * Envíos de OnTop: borrador {source:'ontop', type:'transfer'|'expense'|null, accountId:'ontop', usdCents, feeCents, amount (0 =
+ * falta)…}, que se guarda con buildOntopRecord. Lo tapa un movimiento en dólares tuyo (ver sameSend). Plata recibida en el Banco:
+ * la tapa un ingreso o traslado tuyo al Banco, o el envío de OnTop que la originó, registrado o pendiente (ver sameArrival).
+ * `returned`: ids de envíos ya registrados que OnTop devolvió.
  * @param {object} inbox contenido de bancolombia-pending.json
- * @param {{existingIds?:Set<string>, categories?:object[], transactions?:object[], accountMap?:object}} ctx
- * @returns {{txs:object[], skipped:number, matched:number}}
+ * @param {{existingIds?:Set<string>, categories?:object[], transactions?:object[], usd?:object[], accountMap?:object}} ctx
+ * @returns {{txs:object[], skipped:number, matched:number, returned:string[]}}
  */
-export function inboxToTransactions(inbox, { existingIds = new Set(), categories = [], transactions = [], accountMap = {} } = {}) {
+export function inboxToTransactions(inbox, { existingIds = new Set(), categories = [], transactions = [], usd = [], accountMap = {} } = {}) {
   const items = Array.isArray(inbox?.items) ? inbox.items : [];
   const history = [...transactions];
   // Los pagos del correo salen del Banco: un gasto en Efectivo, Nequi u OnTop del mismo monto es otro pago.
   const manual = transactions.filter((t) => !t.deleted && !/^(mail|gmf):/.test(String(t.id))
-    && (t.accountId || 'bank') === 'bank' && !t.usdMoveId);
+    && !t.usdMoveId && !(t.usdCents > 0));
+  const moves = usd.filter((m) => !m.deleted && m.kind !== USD.IN);
+  const sends = moves.filter((m) => !String(m.id).startsWith(mailTxId('ontop-')));   // los que registraste sin el correo de OnTop
+  const arrivals = moves.filter((m) => !m.expenseCategoryId && accountOf(m) === 'bank');
+  const returned = [];
   const txs = [];
   let skipped = 0;
   let matched = 0;
-  const ordered = [...items].sort((a, b) => String(a?.date).localeCompare(String(b?.date)) || String(a?.time).localeCompare(String(b?.time)));
-  for (const it of ordered) {
+  // Primero los envíos de OnTop: un pendiente también tapa la plata que llegó al Banco.
+  const rank = (x) => (x?.kind === 'ontop' ? 0 : 1);
+  const ordered = [...items].sort((a, b) => rank(a) - rank(b) || String(a?.date).localeCompare(String(b?.date)) || String(a?.time).localeCompare(String(b?.time)));
+  for (const raw of ordered) {
+    if (raw?.kind === 'ontop') {
+      const id = mailTxId(raw.id);
+      if (raw.failed && moves.some((m) => m.id === id)) returned.push(id);
+      if (raw.failed || existingIds.has(id) || !(raw.usdCents > 0) || !DATE_RE.test(String(raw.date))) { skipped++; continue; }
+      if (take(sends, (m) => sameSend(raw, m), raw.date)) { matched++; continue; }
+      const draft = ontopDraft(raw, id);
+      txs.push(draft);
+      if (draft.type !== TX.EXPENSE && draft.amount) arrivals.push({ id, cop: draft.amount, date: draft.date });
+      continue;
+    }
+    const it = raw?.kind === 'received' ? { ...raw, amount: raw.cop } : raw;
     const valid = it && typeof it === 'object' && it.id && Number.isInteger(it.amount) && it.amount > 0
       && DATE_RE.test(String(it.date)) && typeof it.description === 'string' && it.description.trim();
     if (!valid || existingIds.has(mailTxId(it.id))) { skipped++; continue; }
     const r = emailToTransaction({ ok: true, ...it }, { messageId: it.id, categories, transactions: history, accountMap });
     if (!r.ok) { skipped++; continue; }
-    const at = manual.findIndex((t) => t.type === r.tx.type && t.amount === r.tx.amount && t.date === r.tx.date);
-    if (at >= 0) { manual.splice(at, 1); matched++; continue; }
+    const received = it.kind === 'received';
+    if (received && take(arrivals, (m) => sameArrival(r.tx, m), r.tx.date)) { matched++; continue; }
+    const same = (t) => (received && t.type === TX.TRANSFER ? t.toAccountId === 'bank' : t.type === r.tx.type && accountOf(t) === 'bank');
+    if (take(manual, (t) => same(t) && t.amount === r.tx.amount && t.date === r.tx.date, r.tx.date)) { matched++; continue; }
     txs.push(r.tx);
     history.push(r.tx);
     existingIds.add(r.tx.id);
   }
-  return { txs, skipped, matched };
+  txs.sort((a, b) => a.date.localeCompare(b.date));
+  return { txs, skipped, matched, returned };
+}
+
+const dayGap = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
+
+/** Saca de `list` el que cumple `test` con la fecha más cercana. Cada registro tapa un solo correo. */
+function take(list, test, date) {
+  const best = list.filter(test).sort((a, b) => dayGap(a.date, date) - dayGap(b.date, date))[0];
+  if (best) list.splice(list.indexOf(best), 1);
+  return best;
+}
+
+/**
+ * ¿El movimiento en dólares `m` es este envío de OnTop? Mismos pesos (±1) con ≤ 5 días de diferencia, o mismos dólares con
+ * ≤ 3 días (si se conocen los pesos de los dos, que no difieran más de 5 %: a mano se suelen estimar con la TRM).
+ */
+export const sameSend = (item, m) => {
+  const gap = dayGap(item.date, m.date);
+  const diff = item.cop > 0 && m.cop > 0 ? Math.abs(m.cop - item.cop) : null;
+  return (gap <= 5 && diff !== null && diff <= 1) || (gap <= 3 && m.cents === item.usdCents && (diff === null || diff <= item.cop * 0.05));
+};
+
+/** ¿La plata recibida en el Banco (`tx`) es la llegada del traslado de OnTop `m`? Mismos pesos ±1, con ≤ 5 días de diferencia. */
+export const sameArrival = (tx, m) => m.cop > 0 && Math.abs(m.cop - tx.amount) <= 1 && dayGap(tx.date, m.date) <= 5;
+
+/**
+ * Borrador de un envío de OnTop: traslado al Banco si va a Bancolombia; a otro banco (puede ser de otra persona), gasto.
+ * Sin banco (envío a una llave) no se sabe: `type` null, y la bandeja obliga a elegir.
+ */
+function ontopDraft(it, id) {
+  const transfer = toBank(it);
+  return {
+    id, source: 'ontop', type: transfer ? TX.TRANSFER : it.bank ? TX.EXPENSE : null, accountId: ONTOP.id, toAccountId: transfer ? 'bank' : null,
+    usdCents: it.usdCents, feeCents: it.feeCents || 0, amount: it.cop || 0, date: it.date,
+    description: transfer ? `${ONTOP.name} → ${accountName('bank')}` : it.description, categoryId: 'otros', deleted: false,
+  };
 }
 
 // ───────────────────────── Lectura del buzón de Gmail (lógica pura del workflow) ─────────────────────────
 
 /**
- * ¿El correo realmente viene de Bancolombia? El encabezado From se falsifica con facilidad; Gmail deja su veredicto
- * en Authentication-Results. Se exige dmarc=pass, o dkim=pass firmado por el dominio de Bancolombia. Sin esto, cualquiera
+ * ¿El correo realmente viene de `domain` (Bancolombia u OnTop)? El encabezado From se falsifica con facilidad; Gmail deja su veredicto
+ * en Authentication-Results. Se exige dmarc=pass, o dkim=pass firmado por ese dominio. Sin esto, cualquiera
  * podría mandarte un "Bancolombia: Compraste…" y meterte un gasto.
  */
-export function senderAuthenticated(authResults) {
+export function senderAuthenticated(authResults, domain = SENDER_DOMAIN) {
   const h = String(authResults ?? '').toLowerCase();
-  const dom = SENDER_DOMAIN.replace(/\./g, '\\.');
-  if (new RegExp(String.raw`dmarc=pass[^;]*header\.from=[\w.-]*${dom}`).test(h)) return true;
-  return new RegExp(String.raw`dkim=pass[^;]*header\.(?:d|i)=@?[\w.-]*${dom}`).test(h);
+  // El dominio exacto o un subdominio suyo: "otro-dominio.com" o "dominio.com.otro" no sirven.
+  const dom = String.raw`(?:[\w-]+\.)*${domain.replace(/\./g, '\\.')}(?![\w-]|\.\w)`;
+  if (new RegExp(String.raw`dmarc=pass[^;]*header\.from=${dom}`).test(h)) return true;
+  return new RegExp(String.raw`dkim=pass[^;]*header\.(?:d|i)=(?:[^\s;@]*@)?${dom}`).test(h);
 }
 
 /**
@@ -252,6 +335,13 @@ export function senderAuthenticated(authResults) {
  */
 export function classifyMail({ id, from, authResults, text, receivedAt }) {
   const bad = (reason) => ({ kind: 'unrecognized', entry: { id: String(id), receivedAt, reason } });
+  if (isOntopDomain(from)) {
+    // OnTop manda muchos correos que no son envíos: se ignoran. Solo alarma uno con "Amount sent" que no se pueda leer.
+    const p = isOntopSender(from) ? parseOntopEmail(text) : { ok: false, reason: 'ignored' };
+    if (p.reason === 'ignored') return bad('ignored');
+    if (!senderAuthenticated(authResults, ONTOP_DOMAIN)) return bad('auth');
+    return p.ok ? { kind: 'item', item: ontopItem(p, { receivedAt }) } : bad(p.reason);
+  }
   if (!isBancolombiaSender(from)) return bad('sender');
   if (!senderAuthenticated(authResults)) return bad('auth');
   const parsed = parseBancolombiaEmail(text);
@@ -270,18 +360,30 @@ export function mergeInbox(prev, { items = [], unrecognized = [] }, nowIso, keep
   const cutoff = new Date(new Date(nowIso).getTime() - keepDays * 86400000).toISOString();
   const keep = (list) => (Array.isArray(list) ? list : []).filter((x) => x && x.id && String(x.receivedAt) >= cutoff);
   const oldItems = keep(prev?.items);
+  // Un envío de OnTop llega en varios correos con el mismo id (la orden): se unen en una sola entrada.
+  let updated = false;
+  const joinOntop = (list, it) => {
+    const at = list.findIndex((x) => x.kind === 'ontop' && String(x.id) === String(it.id));
+    if (at < 0) return false;
+    const joined = mergeOntopItem(list[at], it);
+    if (joined !== list[at]) { list[at] = joined; updated = true; }
+    return true;
+  };
   // Un correo que antes no se entendía y ahora sí (el parser mejoró) sale de "no reconocidos" y entra como ítem.
   const nowItems = new Set(items.map((x) => String(x.id)));
   const oldUnr = keep(prev?.unrecognized).filter((u) => u.reason === 'manual' || !nowItems.has(String(u.id)));
   const seen = new Set([...oldItems, ...oldUnr].map((x) => String(x.id)));
   const newItems = [];
   const newUnr = [];
-  for (const it of items) if (!seen.has(String(it.id))) { seen.add(String(it.id)); newItems.push(it); }
+  for (const it of items) {
+    if (it.kind === 'ontop' && (joinOntop(oldItems, it) || joinOntop(newItems, it))) continue;
+    if (!seen.has(String(it.id))) { seen.add(String(it.id)); newItems.push(it); }
+  }
   for (const u of unrecognized) if (!seen.has(String(u.id))) { seen.add(String(u.id)); newUnr.push(u); }
   const nextItems = [...oldItems, ...newItems].sort((a, b) => String(a.receivedAt).localeCompare(String(b.receivedAt)));
   const nextUnr = [...oldUnr, ...newUnr].sort((a, b) => String(a.receivedAt).localeCompare(String(b.receivedAt)));
   const pruned = oldItems.length !== (prev?.items?.length || 0) || oldUnr.length !== (prev?.unrecognized?.length || 0);
-  const changed = Boolean(newItems.length || newUnr.length || pruned || !prev);
+  const changed = Boolean(newItems.length || newUnr.length || updated || pruned || !prev);
   const alarming = newUnr.filter((u) => !QUIET_REASONS.has(u.reason));
   return {
     inbox: { app: 'finanzas-inbox', version: 1, updatedAt: changed ? nowIso : (prev?.updatedAt || nowIso), items: nextItems, unrecognized: nextUnr },

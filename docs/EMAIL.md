@@ -1,29 +1,52 @@
-# Pagos detectados desde las notificaciones de Bancolombia
+# Movimientos detectados en los correos de Bancolombia y OnTop
 
-Cada vez que pagas con la tarjeta débito, con QR o haces una transferencia, Bancolombia manda un correo. Un workflow de
-GitHub Actions lo lee de Gmail varias veces al día y la app te lo muestra para que lo confirmes. Costo: **$0**.
+Cada vez que pagas con la tarjeta débito, con QR, haces una transferencia o recibes plata, Bancolombia manda un correo; OnTop
+manda otro por cada envío. Un workflow de GitHub Actions los lee de Gmail una vez al día y la app te los muestra para que los confirmes. Costo: **$0**.
 
 ```
 Gmail ──IMAP (solo lectura)──► Actions en finanzas-data ──► bancolombia-pending.json ──► app (al sincronizar) ──► bandeja ──► tú confirmas
 ```
 
 **Nada se registra solo.** Al abrir la app (y cuando un sync trae pagos nuevos), lo primero que aparece es la hoja
-**"Pagos detectados en Bancolombia"**: cada pago con su fecha y monto (los del correo), una descripción que puedes editar y su
+**"Movimientos detectados en tu correo"**: cada uno con su fecha y monto (los del correo), una descripción que puedes editar y su
 categoría. Tocas **Registrar** (o **Registrar todos**), o **Descartar** si no quieres que cuente. **Después** la cierra; en Inicio
 queda un aviso con **Revisar** para volver a abrirla.
 
-- El workflow guarda **solo** monto, fecha, comercio o llave y últimos dígitos de las cuentas; el cuerpo del correo no se escribe ni se imprime.
+- El workflow guarda **solo** monto, fecha, comercio o llave, últimos dígitos de las cuentas y, en OnTop, orden y banco destino (no el titular); el cuerpo del correo no se escribe ni se imprime.
 - Registrar crea el movimiento con id `mail:<id del mensaje de Gmail>`: confirmar o descartar dos veces no duplica, y un pago descartado no vuelve.
 - **Lo que ya registraste a mano no se pide otra vez:** si existe un movimiento tuyo con el mismo tipo, monto y fecha, ese pago se da por registrado.
 - Descripción inicial: `QR a llave 0011…`, el comercio de la compra o `Transferencia a cuenta *9876…`. La categoría se toma del último
   movimiento con la misma llave, comercio o cuenta; si no hay, de las palabras clave del comercio; si no, "Otros".
-- Todo sale de la cuenta **Banco**. Una transferencia a una cuenta tuya (por ejemplo Nequi) se propone como **traslado**, no como gasto:
+- Los pagos salen de la cuenta **Banco**. Una transferencia a una cuenta tuya (por ejemplo Nequi) se propone como **traslado**, no como gasto:
   el ajuste `mailAccountMap` (últimos dígitos → cuenta, p. ej. `{"1234": "nequi"}`) dice cuáles son tuyas.
 - Las compras con tarjeta de crédito no se proponen (no salen del banco: son deuda).
-- Un aviso que no es un movimiento (como la inscripción de una cuenta de un tercero) se ignora. Un correo que el parser no entiende
-  nunca se convierte en pago: el workflow termina en rojo y GitHub te avisa por correo. Pásale el texto a Claude para añadir el formato.
-- El remitente se verifica con la autenticación de Gmail (DMARC o DKIM del dominio `notificacionesbancolombia.com`): un correo falso
-  que diga "Bancolombia: Compraste…" no aparece en la bandeja.
+- Un aviso de seguridad (cambio de clave, actualización de datos, inscripción a un servicio o de una cuenta de un tercero) se ignora,
+  salvo que el correo mencione dinero.
+- **"Run failed":** un correo que el parser no entiende nunca se convierte en movimiento. El workflow guarda lo demás y termina en
+  rojo a propósito, y GitHub te avisa por correo (una sola vez por correo). Pásale el texto a Claude para añadir el formato.
+- El remitente se verifica con la autenticación de Gmail (DMARC o DKIM de `notificacionesbancolombia.com` o `getontop.com`): un correo
+  falso que diga "Bancolombia: Compraste…" no aparece en la bandeja.
+
+### Plata recibida en Bancolombia
+
+"Recibiste un … por $ …" se propone como **ingreso**. Si en realidad eran tus dólares de OnTop, elige **Traslado desde OnTop** y escribe
+los US$ que salieron: así no se cuenta otra vez como ingreso (la app recuerda la elección para ese origen en ese dispositivo).
+No se pregunta si ya hay un ingreso tuyo o un traslado al Banco con el mismo monto y fecha, ni si coincide con un traslado de OnTop al
+Banco, registrado o pendiente: mismos pesos (±1) con hasta 5 días de diferencia.
+
+### Envíos de OnTop
+
+- Se leen los correos de `notifications@getontop.com` que traen "Amount sent". Varios correos con la misma orden son un solo envío.
+- A **Bancolombia** se propone como traslado OnTop → Banco; a otro banco, como **gasto pagado con OnTop** (puede ser de otra
+  persona). Si el correo no dice el banco (envío a una llave), tienes que elegir qué fue y escribir los pesos: sin eso no se registra,
+  tampoco con **Registrar todos**. En la tarjeta se cambia: traslado a Banco, Nequi o Efectivo, o gasto.
+- De OnTop sale exactamente lo enviado; la comisión va incluida y se registra como gasto en *Comisiones OnTop*. Si el correo no trae los
+  pesos, los escribes al confirmar.
+- Cada tarjeta trae *Cuenta para*: si el pago es de otro mes, elígelo ahí; la fecha sigue siendo la del correo.
+- Si OnTop avisa que el envío falló, el pendiente desaparece. Si ya lo habías registrado, la bandeja ofrece quitarlo.
+- No se propone si ya registraste a mano ese envío: mismos dólares con hasta 3 días de diferencia, o mismos pesos (±1) con hasta 5.
+- Los demás correos de OnTop (seguridad, publicidad, soporte) se ignoran y no quedan anotados. Solo hay alarma si uno trae
+  "Amount sent" y no se puede leer.
 
 ## Puesta en marcha (una sola vez)
 
@@ -42,11 +65,11 @@ queda un aviso con **Revisar** para volver a abrirla.
 
 ## Límites
 
-- El cron pide una ejecución cada 30 minutos, pero GitHub retrasa y omite muchas: entre el 12 y el 23 de diciembre de 2026
-  corrió unas 4 veces al día (mediana de 6 horas entre ejecuciones, máximo 21). Para verlos ya: *Actions → Run workflow*.
-- Cada ejecución dura menos de 1 minuto y se cobra como 1: unos 120 de los 2.000 min/mes gratis de los repos privados
-  (si GitHub cumpliera todas las programadas serían cerca de 1.500).
-- El workflow mira los últimos 7 días de correo (`LOOKBACK_DAYS`); si no corre durante más tiempo, se pierden esos pagos.
+- El cron corre una vez al día, a las 20:23 de Colombia (`23 1 * * *` en UTC); GitHub puede retrasarlo unas horas. Lo que pagues
+  después sale en la corrida del día siguiente. Para verlo ya: *Actions → Run workflow*.
+- Cada ejecución dura menos de 1 minuto y se cobra como 1: unos 30 de los 2.000 min/mes gratis de los repos privados.
+- Cada corrida relee los últimos 7 días de correo (`LOOKBACK_DAYS`) y lo ya visto no se repite: puede atrasarse o fallar varios días
+  seguidos sin perder nada. Si no corre durante más de 7 días, se pierden los más viejos.
 - La app trae el buzón **al sincronizar**, así que necesita abrirse (o estar en segundo plano) para ver los pagos nuevos.
-- Se entienden pagos con QR, compras con tarjeta débito y transferencias. Retiros y dinero recibido se añaden cuando haya un correo
-  de ejemplo.
+- De Bancolombia se entienden pagos con QR, compras con tarjeta débito, transferencias y plata recibida ("Recibiste un … por $ …").
+  Los retiros se añaden cuando haya un correo de ejemplo.

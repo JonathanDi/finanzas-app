@@ -1,4 +1,4 @@
-// Lee de Gmail (IMAP, solo lectura) las notificaciones de Bancolombia y actualiza bancolombia-pending.json.
+// Lee de Gmail (IMAP, solo lectura) las notificaciones de Bancolombia y OnTop y actualiza bancolombia-pending.json.
 // Corre dentro del workflow de GitHub Actions del repo privado finanzas-data. Solo guarda los campos extraídos
 // (monto, fecha, comercio/llave, cuenta): el cuerpo de los correos nunca se escribe ni se imprime.
 //
@@ -19,7 +19,9 @@ if (!GMAIL_USER || !GMAIL_APP_PASSWORD || !PARSER_DIR) {
   process.exit(2);
 }
 
-const { classifyMail, mergeInbox, SENDER_DOMAIN } = await import(pathToFileURL(join(resolve(PARSER_DIR), 'js', 'bancolombia.js')).href);
+const parser = (file) => import(pathToFileURL(join(resolve(PARSER_DIR), 'js', file)).href);
+const { classifyMail, mergeInbox, SENDER_DOMAIN } = await parser('bancolombia.js');
+const { ONTOP_SENDER, isOntopDomain } = await parser('ontop.js');
 
 /** Authentication-Results que Gmail añadió al recibir el mensaje: el de más arriba cuyo authserv-id es mx.google.com.
  *  Los que trae el remitente van más abajo y se ignoran (se pueden falsificar). */
@@ -49,7 +51,7 @@ const bodyText = (mail) => (mail.text && mail.text.trim()) || htmlToPlain(mail.h
 function maskForDiag(text) {
   const KEEP = new Set(['QR', 'PSE', 'ATM', 'COP', 'USD', 'SMS']);
   const flat = String(text || '').replace(/\s+/g, ' ');
-  const at = flat.search(/Bancolombia:/i);
+  const at = flat.search(/Bancolombia:|Amount sent/i);
   const head = 'Bancolombia: '.length;   // el verbo que sigue ("Compraste", "Transferiste"…) es justo lo que hay que ver
   return (at >= 0 ? flat.slice(at) : flat).slice(0, 260)
     .replace(/\d/g, '#')
@@ -71,20 +73,25 @@ try {
   const all = (await client.list()).find((b) => b.specialUse === '\\All')?.path || 'INBOX';
   const lock = await client.getMailboxLock(all, { readOnly: true });
   try {
-    const uids = await client.search({ gmraw: `from:${SENDER_DOMAIN} newer_than:${DAYS}d` }, { uid: true });
+    const uids = await client.search({ gmraw: `(from:${SENDER_DOMAIN} OR from:${ONTOP_SENDER}) newer_than:${DAYS}d` }, { uid: true });
     if (uids?.length) {
       for await (const msg of client.fetch(uids, { uid: true, emailId: true, internalDate: true, source: true }, { uid: true })) {
         scanned++;
         const mail = await simpleParser(msg.source);
+        const from = mail.from?.value?.[0]?.address || '';
+        const ontop = isOntopDomain(from);
+        // En OnTop se leen las dos versiones del cuerpo: el texto plano puede venir sin los datos del envío.
+        const text = ontop ? `${mail.text || ''} ${htmlToPlain(mail.html)}` : bodyText(mail);
         const r = classifyMail({
           id: msg.emailId,
-          from: mail.from?.value?.[0]?.address || '',
+          from,
           authResults: gmailAuthResults(msg.source),
-          text: bodyText(mail),
+          text,
           receivedAt: new Date(msg.internalDate).toISOString(),
         });
+        if (ontop && r.entry?.reason === 'ignored') continue;   // publicidad, seguridad…: ni se anota
         (r.kind === 'item' ? items : unrecognized).push(r.kind === 'item' ? r.item : r.entry);
-        if (DIAGNOSE && r.kind === 'unrecognized') console.log(`DIAG [${r.entry.reason}] (texto ${String(mail.text || '').length}, html ${String(mail.html || '').length}) ${maskForDiag(bodyText(mail))}`);
+        if (DIAGNOSE && r.kind === 'unrecognized') console.log(`DIAG [${r.entry.reason}] (texto ${String(mail.text || '').length}, html ${String(mail.html || '').length}) ${maskForDiag(text)}`);
       }
     }
   } finally { lock.release(); }
@@ -92,9 +99,9 @@ try {
 
 const res = mergeInbox(prev, { items, unrecognized }, new Date().toISOString());
 if (res.changed) await writeFile(OUT, JSON.stringify(res.inbox, null, 2) + '\n');
-console.log(`Correos leídos: ${scanned} · gastos nuevos: ${res.added} · no reconocidos nuevos: ${res.addedUnrecognized} · archivo ${res.changed ? 'actualizado' : 'sin cambios'}`);
+console.log(`Correos leídos: ${scanned} · movimientos nuevos: ${res.added} · no reconocidos nuevos: ${res.addedUnrecognized} · archivo ${res.changed ? 'actualizado' : 'sin cambios'}`);
 if (res.addedUnrecognized) {
-  const reasons = unrecognized.filter((u) => !(prev?.unrecognized || []).some((p) => p.id === u.id)).map((u) => `${u.id}:${u.reason}`);
-  console.log(`::warning::Correos de Bancolombia que no se pudieron leer (id:motivo): ${reasons.join(', ')}`);
+  const reasons = unrecognized.filter((u) => !['ignored', 'credit-card'].includes(u.reason) && !(prev?.unrecognized || []).some((p) => p.id === u.id)).map((u) => `${u.id}:${u.reason}`);
+  console.log(`::warning::Correos de Bancolombia u OnTop que no se pudieron leer (id:motivo): ${reasons.join(', ')}`);
 }
 if (GITHUB_OUTPUT) await appendFile(GITHUB_OUTPUT, `added=${res.added}\nunrecognized=${res.addedUnrecognized}\n`);

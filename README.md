@@ -19,7 +19,7 @@ repositorio sigue llamándose `finanzas-app` para no romper la dirección public
 |---|---|
 | Inicio | COP disponibles (Banco, Nequi y Efectivo), flujo neto del mes, patrimonio en dólares, ejecución del presupuesto, lo que falta pagar este mes, ahorro, deudas, las 3 alertas principales y avance por categoría |
 | Movimientos | Lista por día, filtros, edición, exportar CSV |
-| Planificación → Presupuesto | Presupuesto mensual por categoría, copiar del mes anterior |
+| Planificación → Presupuesto | Presupuesto mensual por categoría, copiar del mes anterior y gastos de «Solo este mes» (se planean hasta 12 meses adelante) |
 | Planificación → Deseos | Lista de compras deseadas, plan de ahorro mensual por deseo (calculadora), abonos y avance vs. plan |
 | Patrimonio → Préstamos | Lo que te prestaron y lo que prestaste: saldo, cuotas, próximo pago, historial de pagos |
 | Patrimonio → Dólares | Saldo en dólares de OnTop (valorado a la TRM oficial), salario recibido (cuenta como ingreso en pesos), conversiones con su tasa real, entradas y salidas |
@@ -30,6 +30,13 @@ Hay cinco secciones (Inicio, Movimientos, Planificación, Patrimonio y Análisis
 
 **Registro rápido:** botón **+** (o tecla **N** en el PC). Escribe `almuerzo 17000`, `taxi 35k` o
 `mercado 1,2m`: la app separa el monto y sugiere la categoría según tu historial.
+
+**Pagar por adelantado:** registra el movimiento con su fecha real y en *Cuenta para* elige el mes al que pertenece. Los saldos
+cambian en la fecha real; presupuesto, flujo del mes y análisis lo suman en el mes elegido. Si adelantas gastos con un sueldo que
+también es de ese mes, marca los dos: si marcas solo uno, el ahorro de ambos meses queda torcido.
+
+**Desde el correo:** los pagos y abonos de Bancolombia y los envíos de OnTop se detectan una vez al día y quedan en una bandeja
+para confirmarlos (ver [docs/EMAIL.md](docs/EMAIL.md)).
 
 **Alertas:** categoría pasada de presupuesto, ritmo que la hará pasarse (con tope diario sugerido),
 proyección del mes, gasto sin presupuesto, gastos inusualmente grandes, picos frente al mes anterior,
@@ -61,7 +68,9 @@ excluida de git.
 Al cambiar archivos de la app, sube `VERSION` en `sw.js` para que los dispositivos descarguen la
 versión nueva. Arquitectura y contratos entre módulos: [ARCHITECTURE.md](ARCHITECTURE.md).
 
-**Dólares (OnTop):** el salario cuenta como ingreso el día que llega a OnTop, valorado en pesos a la TRM de
+**Dólares (OnTop):** OnTop aparece como una cuenta más en *Nuevo movimiento*. Un **traslado** entre OnTop y Banco, Nequi o Efectivo
+pide los dólares y los pesos y muestra la tasa; un **gasto** pagado con OnTop descuenta los dólares y cuenta en pesos en el presupuesto.
+El salario cuenta como ingreso el día que llega a OnTop, valorado en pesos a la TRM de
 ese día (se calcula solo y se puede corregir), así el balance del mes y el ahorro reflejan lo ganado aunque los
 dólares sigan sin convertir. Convertir a pesos no suma otro ingreso: solo cambia de bolsillo y guarda los pesos
 que llegaron para mostrar la tasa real (con la comisión de OnTop). Las entradas que no son ingreso (el saldo que

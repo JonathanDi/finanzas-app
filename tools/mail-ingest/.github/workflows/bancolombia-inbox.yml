@@ -1,11 +1,11 @@
-# Lee Gmail cada 30 min y deja los gastos de Bancolombia en bancolombia-pending.json; la app los importa al sincronizar.
+# Lee Gmail una vez al día y deja los movimientos de Bancolombia y OnTop en bancolombia-pending.json; la app los ofrece al sincronizar.
 # Vive en el repo PRIVADO finanzas-data. Secretos requeridos (Settings → Secrets and variables → Actions):
 #   GMAIL_USER, GMAIL_APP_PASSWORD
 name: bancolombia-inbox
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '23 1 * * *'   # 20:23 en Colombia (UTC-5). GitHub puede retrasarla; cada corrida relee los últimos 7 días
   workflow_dispatch:
     inputs:
       diagnose:
@@ -58,7 +58,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add bancolombia-pending.json
           if ! git diff --cached --quiet; then
-            git commit -m "inbox: ${{ steps.fetch.outputs.added }} gasto(s) nuevo(s)"
+            git commit -m "inbox: ${{ steps.fetch.outputs.added }} movimiento(s) nuevo(s)"
             git pull --rebase --autostash
             git push
           fi
@@ -67,5 +67,5 @@ jobs:
       - name: Avisar de correos no reconocidos
         if: steps.fetch.outputs.unrecognized != '0'
         run: |
-          echo "Hay correos de Bancolombia con un formato que el parser no conoce. Pásale el texto a Claude para añadirlo."
+          echo "Hay correos de Bancolombia u OnTop con un formato que el parser no conoce. Pásale el texto a Claude para añadirlo."
           exit 1

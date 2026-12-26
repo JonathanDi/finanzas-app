@@ -1,8 +1,8 @@
 // Vista Movimientos: lista agrupada por día con filtros, totales y exportación CSV.
 
-import { TX, ACCOUNTS, accountOf } from '../model.js';
-import { esc, money, dateLabel, number, pct, daysInMonth } from '../format.js';
-import { previousMonth } from '../analytics.js';
+import { TX, WALLETS, walletOf, usdTransferRows, budgetMonthOf } from '../model.js';
+import { esc, money, dateLabel, number, pct, daysInMonth, MONTHS } from '../format.js';
+import { previousMonth, budgetDayOf } from '../analytics.js';
 import { viewHead, emptyState, txItem, download, transactionsCsv } from './components.js';
 
 // Filtros que sobreviven a los re-render (la categoría vive en el hash: ?cat=ID).
@@ -10,13 +10,14 @@ const filters = { type: 'all', q: '', account: '' };
 
 const fold = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
-function filtered(ctx, cat) {
+/** Movimientos que cumplen los filtros y `inScope` (qué mes), del más reciente al más antiguo. */
+function filtered(ctx, cat, inScope) {
   const q = fold(filters.q.trim());
   const qDigits = filters.q.replace(/\D/g, '');
-  return ctx.transactions.filter((t) => {
-    if (!t.date.startsWith(ctx.month)) return false;
+  return [...ctx.transactions, ...usdTransferRows(ctx.usd)].filter((t) => {
+    if (!inScope(t)) return false;
     if (filters.type !== 'all' && t.type !== filters.type) return false;
-    if (filters.account && accountOf(t) !== filters.account && t.toAccountId !== filters.account) return false;
+    if (filters.account && walletOf(t) !== filters.account && t.toAccountId !== filters.account) return false;
     if (cat && t.categoryId !== cat) return false;
     if (!q) return true;
     const name = ctx.catMap.get(t.categoryId)?.name;
@@ -41,7 +42,7 @@ export function render(el, ctx) {
         </div>
         <select class="input select-sm" aria-label="Cuenta" data-filter="account">
           <option value="">Cuentas</option>
-          ${ACCOUNTS.map((a) => `<option value="${a.id}" ${a.id === filters.account ? 'selected' : ''}>${a.icon} ${esc(a.name)}</option>`).join('')}
+          ${WALLETS.map((a) => `<option value="${a.id}" ${a.id === filters.account ? 'selected' : ''}>${a.icon} ${esc(a.name)}</option>`).join('')}
         </select>
         <select class="input select-sm" aria-label="Categoría" data-filter="cat">
           <option value="">Categorías</option>
@@ -54,11 +55,15 @@ export function render(el, ctx) {
 
   const listEl = el.querySelector('[data-list]');
   const catSel = el.querySelector('[data-filter="cat"]');
+  // La lista y los totales son de lo que CUENTA para el mes, igual que Inicio y Presupuesto. Lo pagado en el mes que
+  // cuenta para otro se muestra aparte, sin sumar: si no, parecería que no se guardó.
+  const counts = (t) => budgetMonthOf(t) === ctx.month;
+  const elsewhere = (t) => t.date.startsWith(ctx.month) && !counts(t);
   let current = [];
   const paint = () => {
-    current = filtered(ctx, catSel.value);
+    current = filtered(ctx, catSel.value, counts);
     catSel.classList.toggle('active', Boolean(catSel.value));
-    listEl.innerHTML = listHtml(current, ctx, catSel.value);
+    listEl.innerHTML = listHtml(current, ctx, catSel.value) + elsewhereHtml(filtered(ctx, catSel.value, elsewhere), ctx);
   };
 
   el.querySelector('.search').addEventListener('input', (e) => { filters.q = e.target.value; paint(); });
@@ -105,13 +110,24 @@ function vsPrevHtml(ctx) {
   let prev = 0;
   for (const t of ctx.transactions) {
     if (!t || t.deleted || t.type !== TX.EXPENSE) continue;
-    const d = Number(t.date.slice(8, 10));
-    if (t.date.startsWith(ctx.month) && d <= day) cur += t.amount;
-    else if (t.date.startsWith(prevMonth) && d <= prevCut) prev += t.amount;
+    const m = budgetMonthOf(t);
+    const d = budgetDayOf(t);
+    if (m === ctx.month && d <= day) cur += t.amount;
+    else if (m === prevMonth && d <= prevCut) prev += t.amount;
   }
   if (cur <= 0 || prev <= 0) return '';
   const r = cur / prev - 1;
   return `<span class="hint" style="display:block">vs. mes anterior al día ${day}: ${r > 0 ? '+' : r < 0 ? '−' : ''}${esc(pct(Math.abs(r)))}</span>`;
+}
+
+function elsewhereHtml(txs, ctx) {
+  if (!txs.length) return '';
+  const name = MONTHS[Number(ctx.month.slice(5, 7)) - 1];
+  return `<section class="day-group elsewhere" aria-labelledby="else-title">
+    <h2 class="day-head"><span id="else-title">Con fecha de ${esc(name)}, cuentan para otro mes</span></h2>
+    <ul class="tx-list card">${txs.map((t) => txItem(t, ctx.catMap.get(t.categoryId), { showDate: true })).join('')}</ul>
+    <p class="hint">No suman en los totales de ${esc(name)}. El saldo de tus cuentas sí cambió en su fecha.</p>
+  </section>`;
 }
 
 function listHtml(txs, ctx, cat = '') {
@@ -125,7 +141,7 @@ function listHtml(txs, ctx, cat = '') {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>CSV</button>
     </div>`;
   if (!txs.length) {
-    const filteredOut = ctx.transactions.some((t) => t.date.startsWith(ctx.month));
+    const filteredOut = [...ctx.transactions, ...usdTransferRows(ctx.usd)].some((t) => budgetMonthOf(t) === ctx.month);
     return `<div class="card">${emptyState('🧾', filteredOut ? 'Ningún movimiento coincide con los filtros' : 'Aún no hay movimientos este mes',
       filteredOut ? '<button type="button" class="btn" data-clear-filters>Limpiar filtros</button>' : '<button type="button" class="btn primary" data-action="quick-add">Registrar un gasto</button>')}</div>`;
   }

@@ -54,13 +54,14 @@ finanzas-app/
     categorizer.js         auto-categorización + parser de entrada rápida
     app.js                 bootstrap + router
     ui/*.js                vistas (loans.js = Préstamos, usd.js = Dólares)
-    bancolombia.js         [compartido] parser de correos de Bancolombia → pagos pendientes; lógica del buzón (ver abajo)
+    bancolombia.js         [compartido] parser de correos de Bancolombia → pendientes; lógica del buzón (ver abajo)
+    ontop.js               [compartido] parser de los correos de envíos de OnTop
     trm.js                 TRM oficial (datos.gov.co) con caché diaria en localStorage
   vendor/chart.umd.min.js
   private/seed.json        datos iniciales del Excel (NO versionado; se importa desde Ajustes)
   private/                 (no se versiona) datos reales y script Excel → seed.json
   docs/SYNC.md             cómo configurar la sincronización (repo privado + token)
-  docs/EMAIL.md            gastos automáticos desde correos de Bancolombia (workflow + puesta en marcha)
+  docs/EMAIL.md            movimientos detectados en los correos de Bancolombia y OnTop (workflow + puesta en marcha)
   tools/mail-ingest/       workflow de Actions y script IMAP que se copian a finanzas-data
   tests/tests.html         pruebas de funciones puras en navegador
 ```
@@ -69,11 +70,13 @@ finanzas-app/
 Todas las entidades tienen `id` (string), `updatedAt` (ISO) y `deleted` (bool, tombstone para sync).
 Montos: **enteros en COP, siempre positivos**; el signo lo da `type`.
 
-- **Transaction** `{id, type:'expense'|'income', amount, date:'YYYY-MM-DD', categoryId, description, tags:[], loanId|null, createdAt, updatedAt, deleted}`
+- **Transaction** `{id, type:'expense'|'income', amount, date:'YYYY-MM-DD', categoryId, description, tags:[], loanId|null, countMonth|null, recurringId|null, createdAt, updatedAt, deleted}`
   - `loanId`: préstamo al que abona (opcional). Registros anteriores no tienen el campo y se tratan como `null`.
+  - `countMonth` ('YYYY-MM'): mes al que cuenta si no es el de `date`; `recurringId`: repetición que este pago cubre (ver "Mes al que cuenta").
 - **Category** `{id, name, type:'expense'|'income', icon, color, keywords:[], shared, fixed, order, updatedAt, deleted}`
   - `shared`: gasto compartido (apto, mercado…). `fixed`: costo fijo recurrente (cuota, Claro, gym).
 - **Budget** `{id:'YYYY-MM:categoryId', month:'YYYY-MM', categoryId, amount, updatedAt, deleted}`
+- **Planned** `{id, month:'YYYY-MM', name, amount, categoryId, createdAt, updatedAt, deleted}`: gasto de un solo mes ("Solo este mes").
 - **WishItem** `{id, name, price, priority:1|2|3 (1=alta), savedAmount, targetDate|null, status:'pending'|'bought'|'discarded', link, notes, planMonthly, planStartMonth|null, planBaseSaved, createdAt, updatedAt, deleted}`
   - Plan de ahorro (opcional; deseos anteriores no traen los campos = sin plan): `planMonthly` COP/mes (0 = sin plan),
     `planStartMonth` 'YYYY-MM', `planBaseSaved` = lo ahorrado al guardar el plan (el cronograma parte de ahí).
@@ -87,10 +90,31 @@ Montos: **enteros en COP, siempre positivos**; el signo lo da `type`.
   - `DEVICE_SETTINGS` (`syncRepo`, `syncToken`, `syncPath`, `lastSyncAt`, `lastPushAt`, `seeded`, `theme`) nunca salen del dispositivo.
   - Filas de versiones anteriores sin `updatedAt` cuentan como `EPOCH_ISO` (pierden ante cualquier edición fechada).
 
+### Mes al que cuenta (`countMonth`)
+`date` es siempre el día real. `budgetMonthOf(tx)` (model.js) es el mes al que cuenta: `countMonth` o, sin él, el de la fecha.
+
+- **Por fecha real:** `accountBalances`, `usdAccount`, `usdPosition`, cruces de la bandeja del correo, TRM.
+- **Por mes asignado:** `monthSummary`, `dailySeries`, tendencia, matriz, patrón semanal, promedio, fees, alertas, y la lista y los totales de
+  Movimientos (por eso la lista de una categoría suma lo mismo que Inicio). Lo pagado en el mes visible que cuenta para otro va al
+  final de Movimientos, en una sección que no suma.
+- `budgetDayOf`: en acumulados y comparaciones "a esta altura del mes", lo pagado antes del mes cae el día 1 y lo pagado después, el último.
+- Los traslados no cuentan para ningún mes. En uno con OnTop, el campo aplica a la comisión. El mes se guarda en los gastos ligados
+  (`saveMove`), no en el movimiento en dólares. El 4x1000 hereda el de su movimiento.
+- **Préstamos:** un pago cubre la cuota del mes al que cuenta. La de enero pagada el 28 de diciembre deja pendiente la de diciembre y la
+  próxima pasa a febrero. El saldo baja con todos los pagos.
+- **Compatibilidad:** v32 y anteriores conservan el campo al sincronizar, pero lo borran si **editan** ese movimiento.
+
+### Gastos de un solo mes (store `planned`)
+Suman al presupuesto de su categoría solo en su mes. `budgetsByCategory({budgets, planned, month})` → `{base, once, total}` es el único
+cálculo de presupuesto: lo usan `monthSummary` (y con él alertas y "Por pagar"), la línea ideal, Presupuesto y Deseos. "Copiar de…" solo
+copia `budgets`. "Por pagar" incluye lo puntual si su categoría es fija, igual que el resto del presupuesto. La proyección no
+extrapola lo puntual ni lo pagado por adelantado (un gasto se reconoce como el planeado si su monto está a ±25 %). Va en su propio store, y no en `budgets` ni en un ajuste, porque una versión anterior conserva
+intactas las listas que no conoce (`syncCycle`), mientras que `budgets` admite un solo registro por mes y categoría.
+
 ### 4x1000
 Opcional por movimiento: "Registrar 4x1000" (al registrar o en la bandeja) crea un gasto aparte en `gmf` con id `gmf:<id>` por el
 0,4 % de lo que sale del Banco (gasto o traslado). `store.setGmf` lo recalcula al editar y lo borra con su movimiento.
-Las plantillas de un toque y los recurrentes no lo agregan.
+Las plantillas de un toque, los recurrentes y los traslados con OnTop no lo agregan.
 
 ### Regla contable de los préstamos
 Recibir un préstamo **no es un ingreso** y prestar **no es un gasto**: es deuda o dinero por cobrar, y
@@ -128,8 +152,9 @@ ensureSeeded(): Promise<void>            // primera ejecución: categorías por 
 subscribe(fn): () => void                // fn({store, op}) en cada cambio; retorna unsubscribe
 changedSince(store, isoTime): Promise<obj[]> // incluye borrados
 ```
-Stores: `transactions`, `categories`, `budgets`, `wishlist`, `loans`, `meta`. Exportar `STORES` (= `STORE_NAMES`).
-Versiones de IndexedDB: 1 = stores originales; **2 = + `loans`**; **3 = + `usd`** (cuenta en dólares). `onupgradeneeded` solo crea los stores que
+Stores: `transactions`, `categories`, `budgets`, `wishlist`, `loans`, `usd`, `planned`, `meta`. Exportar `STORES` (= `STORE_NAMES`).
+Versiones de IndexedDB: 1 = stores originales; **2 = + `loans`**; **3 = + `usd`** (cuenta en dólares); **4 = + `planned`** (IndexedDB no
+baja de versión: tras abrir la v33, ese navegador no puede volver a una app anterior sin borrar sus datos locales). `onupgradeneeded` solo crea los stores que
 faltan, así que actualizar desde la v1 conserva todos los datos.
 Evento de `subscribe`: `{store, op:'put'|'remove'|'bulkPut'|'setting'|'import'|'seed', source:'local'|'sync'|'remote', key?}`
 (`source:'remote'` = cambio en otra pestaña vía BroadcastChannel; `key` solo en `op:'setting'`).
@@ -165,7 +190,8 @@ Protocolo (API REST de GitHub, `Authorization: Bearer <token>`, `X-GitHub-Api-Ve
 
 ### analytics.js (funciones puras; `today` inyectable como 'YYYY-MM-DD')
 ```js
-monthSummary({transactions, budgets, categories, month, today, warnPct?, loans?}) → {
+budgetsByCategory({budgets, planned?, month}) → Map<categoryId, {base, once, total}>
+monthSummary({transactions, budgets, planned?, categories, month, today, warnPct?, loans?}) → {
   month, income, expense, net, savingsRate /*0..1|null*/, budgetTotal, budgetUsedPct,
   daysInMonth, daysElapsed, daysRemaining, monthProgress /*0..1*/, isCurrentMonth,
   projectedExpense, dailyAvgExpense, remainingBudget, dailyAllowance /*por día restante*/,
@@ -173,17 +199,17 @@ monthSummary({transactions, budgets, categories, month, today, warnPct?, loans?}
   pendingLoanPayments /*mes en curso: cuotas de préstamos recibidos sin pagar, sin contar lo ya reservado como fijo en pago-prestamo*/,
   freeDailyAllowance /*(remainingBudget − pendingFixed − pendingLoanPayments) / días restantes*/,
   byCategory: [{categoryId, name, icon, color, spent, budget, pct /*spent/budget|null*/,
-                projected, status:'ok'|'warn'|'over'|'unbudgeted', count, shared, fixed}],
+                projected, status:'ok'|'warn'|'over'|'unbudgeted', count, shared, fixed, budgetBase, budgetOnce, onceOnly}],
   unbudgetedSpent, topExpenses:[tx]
 }
-dailySeries({transactions, budgets, month}) → [{date, expense, income, cumExpense, idealCum}]
+dailySeries({transactions, budgets, planned?, month}) → [{date, expense, income, cumExpense, idealCum}]
 monthlyTrend({transactions, endMonth, months=6}) → [{month, income, expense, net, savingsRate}]
 categoryMonthlyMatrix({transactions, categories, endMonth, months=6}) → {months:[], rows:[{categoryId,name,color,values:[]}]}
 weekdayPattern({transactions, month}) → [{weekday:0..6, label, total, count}]
 wishlistPlan({wishlist, monthlySavingsCapacity, availableNow}) → [{...item, remaining, monthsToAfford|null, affordableNow, etaMonth|null}]
 averageMonthlyNet({transactions, endMonth, months=3}) → number
 loanStatus({loans, transactions, today}) → [{...loan, paid, balance, progress /*0..1*/, paymentsCount,
-  lastPaymentDate, payments:[tx], nextDueDate|null, daysToDue|null /*<0 = cuota atrasada*/, overdue,
+  lastPaymentDate, payments:[tx], nextDueDate|null, nextDueAmount, daysToDue|null /*<0 = cuota atrasada*/, overdue,
   paidThisMonth, installmentPendingThisMonth, estimatedPaymentsLeft|null}]
   // nextDueDate: cuota de este mes si está pendiente (aunque ya pasó su día); si no, el próximo día de pago
   // (recortado al mes) en o después de hoy y posterior al desembolso; sin día de pago = dueDate; nunca
@@ -193,7 +219,8 @@ usdAccount({moves, transactions, month?}) → {balanceCents, receivedCents, rece
   avgConvertRate, month:{receivedCents, receivedCop, convertedCents, convertedCop, avgConvertRate},
   rows /*más reciente primero, con balanceAfter*/}
   // Salario en dólares = ingreso COP con `usdCents` > 0 (amount = valor a la TRM del día): cuenta en el balance.
-  // Store `usd`: {id, kind:'in'|'out'|'convert', cents, cop /*solo convert*/, date, description}; ninguno es ingreso.
+  // Store `usd`: {id, kind:'in'|'out'|'convert', cents, cop, feeCents, feeCop, expenseCategoryId|null, accountId|null, date, description};
+  // ninguno es ingreso. `accountId` = cuenta en pesos del otro lado (null o ausente = Banco).
 loansSummary(loanStatusList) → {owed, owedToMe, activeCount, pendingInstallmentsThisMonth /*solo recibidos*/,
   nextPayment:{loanId, person, date, amount}|null}
 wishPlan({item, today}) → {active, monthly, startMonth, remaining, monthsNeeded|null, etaMonth|null,
@@ -229,35 +256,53 @@ normalize(text) → string // minúsculas, sin tildes, sin números
 ## Plantillas y recurrentes (`js/recurring.js`)
 Ajuste sincronizado `templates` (lista; LWW por clave como el resto de preferencias): `{id, name, type, amount, categoryId, description, quick, recurring, day, startMonth}`.
 `quick` = botón de 1 toque en "Nuevo movimiento"; `recurring` = se registra solo cada mes desde el mes siguiente a `startMonth` (día recortado al fin de mes, retraso máx. 12 meses).
-Id determinista `rec:<plantilla>:<YYYY-MM>` → idempotente entre dispositivos y un borrado no se regenera. `app.js` lo aplica al abrir y al volver a la app.
-"Nuevo movimiento": Gasto (coral) · Ingreso (verde) · Divisa (azul, abre la conversión USD→COP de Dólares: no es gasto ni ingreso). `Enter` guarda, `Esc` cierra, `Ctrl/Cmd+Enter` guarda y crea otro.
+Id determinista `rec:<plantilla>:<YYYY-MM>` → idempotente entre dispositivos y un borrado no se regenera. `app.js` lo aplica al abrir, al volver a la app, tras cada
+sincronización y al cambiar un movimiento.
+**Pagado a mano:** si hay un recurrente de la misma categoría que toque ese mes, la hoja y la bandeja preguntan "¿Paga un recurrente?" (se propone solo si se
+paga por adelantado y coincide el monto o la descripción). El movimiento guarda la repetición en `recurringId` y esta no se genera; si ya se
+generó y nadie la tocó, se quita (`superseded`), y si el pago se borra, vuelve. No usa el id de la repetición porque la que genere otro
+dispositivo lleva la fecha de vencimiento, más nueva, y lo pisaría al sincronizar.
+"Nuevo movimiento": Gasto (coral) · Ingreso (verde) · Traslado (azul; incluye pasar dólares a pesos, que antes era "Divisa"). `Enter` guarda, `Esc` cierra, `Ctrl/Cmd+Enter` guarda y crea otro.
 
 ## Inicio, dólares y salud financiera (Fases 3-4)
 - **Cuentas en pesos** (`ACCOUNTS` en model.js): Banco, Nequi y Efectivo. Cada movimiento y cada préstamo trae `accountId` (sin él, cuenta como Banco). Pasar plata entre cuentas es un movimiento `type: 'transfer'` (de `accountId` a `toAccountId`): mueve saldo, no es gasto ni ingreso, y presupuesto/análisis lo ignoran. Saldo inicial por cuenta: ajustes `openingBalance` (Banco), `openingNequi`, `openingCash`.
-- `analytics.accountBalances` = saldo por cuenta y total; `analytics.liquidity` = COP disponibles (suma de las tres; antes «Balance disponible real»): saldo inicial + ingresos − gastos ± traslados ± préstamos + pesos de conversiones − pesos pagados al comprar dólares. Lo de OnTop entra y sale por el Banco. Lo que vive en USD (salario con `usdCents`, gastos/fees con `usdMoveId`) no cuenta hasta convertirse.
+- `analytics.accountBalances` = saldo por cuenta y total; `analytics.liquidity` = COP disponibles (suma de las tres; antes «Balance disponible real»): saldo inicial + ingresos − gastos ± traslados ± préstamos + pesos de conversiones − pesos pagados al comprar dólares. Los pesos de OnTop entran y salen por la cuenta del movimiento (`accountId`; sin ella, Banco). Lo que vive en USD (salario con `usdCents`, gastos/fees con `usdMoveId`) no cuenta hasta convertirse.
+- **OnTop como cuenta** (`ONTOP`/`WALLETS` en model.js): solo es una opción de la interfaz; **no** está en `ACCOUNTS`, que es la lista de
+  cuentas en pesos que recorren los cálculos. `buildOntopRecord` traduce lo elegido al modelo de dólares: gasto = `usd` `out` con
+  `expenseCategoryId` (y su gasto ligado en COP), ingreso = transacción con `usdCents`, OnTop → pesos = `convert`, pesos → OnTop = `in`
+  con `cop`. Los traslados siguen en el store `usd`; `usdTransferRows` los muestra en Movimientos y Recientes como filas derivadas que no
+  entran a ningún cálculo. `walletOf` es la cuenta para mostrar y filtrar; `accountOf`, la de los saldos. Con OnTop no se ofrecen
+  plantillas ni repetición (son en pesos), y un movimiento en pesos ya guardado no se pasa a OnTop al editarlo.
 - `analytics.usdPosition`: costo promedio ponderado = (salarios en pesos a la TRM + entradas con `cop` pagados) / USD correspondientes; ganancia no realizada = saldo × (tasa − costo). Tasa = `usdRate` (escrita a mano en Dólares) o TRM (`trm.effectiveRate`). Una entrada USD con `cop` > 0 es una compra; sin `cop` es saldo inicial sin costo conocido.
 - `analytics.healthMetrics`: tasa de ahorro, meses de supervivencia (liquidez / gasto mensual promedio de hasta 3 meses cerrados) y categoría que más subió (≥ $10.000 y % mayor).
 - Inicio: 4 KPI (COP disponibles, Flujo neto, Patrimonio USD, Ejecución de presupuesto con marca del día) + Por pagar, Ahorro y Deudas. Estado vacío: "Registrar mi primer movimiento" y "Cargar datos de prueba" (`js/demo.js`: ids `demo-*`, ≈30 movimientos, 2 préstamos, 2 compras de dólares; banner "Borrar datos de prueba"; avisa si la sincronización está conectada).
 - Préstamos: "Deudas (yo debo)" y "Cuentas por cobrar (me deben)"; "Registrar abono" crea el movimiento vinculado y el saldo se recalcula (saldo = total − Σ pagos vinculados).
 - UI: `font-variant-numeric: tabular-nums` global, rellenos de botón AA (`--accent-fill`, `--danger-fill`, `--good-fill`, ≥ 4,5:1 con texto blanco), `pct()` con coma decimal.
 
-## Pagos desde correos de Bancolombia (`js/bancolombia.js`, `js/ui/mailinbox.js`, `docs/EMAIL.md`)
+## Movimientos desde el correo (`js/bancolombia.js`, `js/ontop.js`, `js/ui/mailinbox.js`, `docs/EMAIL.md`)
 Funciones puras compartidas por la app y el script del workflow (Node, sin DOM):
 ```js
-parseBancolombiaEmail(text) → {ok:true, kind:'qr'|'card'|'transfer', instrument:'account'|'debit'|'credit', amount, date, time,
+parseBancolombiaEmail(text) → {ok:true, kind:'qr'|'card'|'transfer'|'received', instrument:'account'|'debit'|'credit', amount, date, time,
   accountMask, destMask|null, merchant|null, llave|null, description}
-  | {ok:false, reason:'unrecognized'|'ignored'|'bad-amount'|'bad-date'}     // 'ignored' = aviso que no es un movimiento
+  | {ok:false, reason:'unrecognized'|'ignored'|'bad-amount'|'bad-date'}     // 'ignored' = aviso que no es un movimiento y no menciona dinero
+parseOntopEmail(text) → {ok:true, order, failed, usdCents, feeCents, cop|null, date, time, bank|null} | {ok:false, reason:'ignored'|'unrecognized'}
 parseCopAmount(raw) → number|null          // "16,200.00" y "271.215,00"
 emailToTransaction(parsed, {messageId, categories, transactions, accountMap}) → {ok:true, tx} | {ok:false, reason}
   // borrador con id `mail:<messageId>`, gasto en Banco, tags ['bancolombia', 'llave:…'|'comercio:…'|'cuenta:…'];
   // transferencia a una cuenta de `accountMap` (últimos dígitos → cuenta propia) = type 'transfer' Banco → esa cuenta;
   // categoría: última con la misma etiqueta → keywords del comercio → 'otros'. 'credit-card' no se propone.
 classifyMail({id, from, authResults, text, receivedAt}) → {kind:'item', item} | {kind:'unrecognized', entry:{id, receivedAt, reason}}
-senderAuthenticated(authResults)           // dmarc=pass o dkim=pass del dominio de Bancolombia (Authentication-Results de Gmail)
+senderAuthenticated(authResults, domain?)  // dmarc=pass o dkim=pass del dominio de Bancolombia (Authentication-Results de Gmail)
 mergeInbox(prev, {items, unrecognized}, nowIso, keepDays=30) → {inbox, added, addedUnrecognized, changed}
   // un id antes no reconocido que ahora se entiende pasa a ítem; 'manual' lo bloquea; addedUnrecognized ignora ignored/credit-card/manual
-inboxToTransactions(inbox, {existingIds, categories, transactions, accountMap}) → {txs, skipped, matched}
+  // ítems de OnTop: id `ontop-<orden>`; varios correos de una orden se unen y manda el estado del más reciente (`failed`)
+inboxToTransactions(inbox, {existingIds, categories, transactions, usd, accountMap}) → {txs, skipped, matched, returned}
   // pendientes por confirmar: salta lo existente (incluso borrado) y lo que ya está a mano (mismo tipo, monto y fecha; cada uno tapa un correo)
+  // recibido = ingreso (tags 'origen:…'); envío de OnTop = borrador {source:'ontop', type (null = sin banco: hay que elegir), usdCents, feeCents,
+  // amount (0 = falta)…} para
+  // buildOntopRecord. `sameSend` y `sameArrival` cruzan el correo de OnTop, el de Bancolombia y lo registrado a mano.
+  // `returned`: envíos ya registrados que OnTop devolvió. Los ítems 'received' y 'ontop' llevan los pesos en `cop`, no en `amount`,
+  // para que una versión anterior a la v32 los salte en vez de proponerlos como gasto.
 inboxPathFor(syncPath) → 'bancolombia-pending.json' junto al archivo de datos
 ```
 Flujo: el workflow (`tools/mail-ingest/`) lee Gmail por IMAP y escribe `bancolombia-pending.json`
@@ -265,7 +310,7 @@ Flujo: el workflow (`tools/mail-ingest/`) lee Gmail por IMAP y escribe `bancolom
 `sync.js` lo lee **después** de traer lo remoto y lo guarda en el ajuste de dispositivo `mailInbox` (no se sincroniza ni va en
 respaldos); un buzón ausente o dañado se ignora sin afectar el sync. `sync.onMailInbox(fn)` avisa a la app, que calcula
 `state.data.mailPending` (`ui/mailinbox.pendingMail`) y abre la bandeja una vez por sesión sin interrumpir otra hoja; en Inicio queda
-el aviso "N pagos detectados · Revisar". **Registrar** guarda el movimiento con el id del correo; **Descartar** lo guarda con
+el aviso "N movimientos detectados · Revisar". **Registrar** guarda el movimiento (en `transactions` o, si pasa por OnTop, en `usd`) con el id del correo; **Descartar** lo guarda con
 `deleted: true` (tumba): no reaparece, tampoco en otros dispositivos. El ajuste sincronizado `mailAccountMap` marca las cuentas propias.
 
 ## UX
@@ -286,7 +331,7 @@ el aviso "N pagos detectados · Revisar". **Registrar** guarda el movimiento con
   presupuesto, donut por categoría, tendencia 6 meses, matriz categoría×mes, patrón por día de semana).
 - Vistas (5 secciones): `#/` Inicio · `#/movimientos` · `#/planificacion?t=presupuesto|deseos` · `#/patrimonio?t=prestamos|dolares` · `#/analisis`; Ajustes `#/ajustes` (engranaje de la barra superior). Las rutas anteriores (`#/presupuesto`, `#/deseos`, `#/prestamos`, `#/dolares`, `#/mas`) se redirigen (`LEGACY` en `app.js`).
 - **Barra superior**: selector de mes global (solo en Inicio, Movimientos, Presupuesto y Análisis), Modo privacidad (ojo, `Shift+P`; `setPrivacy` en `format.js` enmascara `money`/`moneyShort`/`usd` como ••••; se guarda en localStorage del dispositivo), estado de almacenamiento (botón Local/Sincronizar → `ui/storage.js`: uso de espacio, último respaldo, exportar/importar con validación y confirmación; punto rojo si el último .json tiene > 15 días) y Ajustes.
-- Registro rápido (`openQuickAdd({data, tx?, prefill?})`): `prefill` = `{type, amount, description, categoryId, date, loanId}`
+- Registro rápido (`openQuickAdd({data, tx?, prefill?})`): `prefill` = `{type, amount, description, categoryId, date, loanId, countMonth}`
   (lo usan "Lo compré" en Deseos y "Registrar pago" en Préstamos). Con la categoría `pago-prestamo`/`cobro-prestamo`
   aparece un selector opcional de préstamo (`loanId`); editar un movimiento conserva su `loanId`.
 - Tema claro/oscuro automático. Español (Colombia), moneda COP sin decimales.
