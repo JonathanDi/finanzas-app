@@ -745,6 +745,21 @@ export function accountBalances({ transactions, usd: usdMoves, loans, openings =
   return { ...bal, total: ACCOUNTS.reduce((n, a) => n + bal[a.id], 0) };
 }
 
+/**
+ * Lo disponible hoy para mostrar en Inicio: las cuentas en pesos más OnTop valorado a `rate` (COP por USD). Es solo de
+ * presentación: los cálculos en pesos (salud financiera) usan `liquidity`, que no incluye dólares.
+ * Los dólares se cortan en `today` igual que los pesos, para que un traslado con fecha futura no falte en los dos lados.
+ * @returns {{accounts:object, ontopCents:number, ontopCop:number|null, total:number, complete:boolean}}
+ *   ontopCop null = hay dólares pero no tasa; entonces `total` es solo pesos y `complete` false.
+ */
+export function availableFunds({ transactions, usd: usdMoves, loans, openings, today, rate = null } = {}) {
+  const accounts = accountBalances({ transactions, usd: usdMoves, loans, openings, today });
+  const upTo = (list) => live(list).filter((x) => !today || String(x.date) <= today);
+  const ontopCents = usdAccount({ moves: upTo(usdMoves), transactions: upTo(transactions) }).balanceCents;
+  const ontopCop = ontopCents === 0 ? 0 : Number(rate) > 0 ? Math.round((ontopCents / 100) * rate) : null;
+  return { accounts, ontopCents, ontopCop, total: accounts.total + (ontopCop || 0), complete: ontopCop !== null };
+}
+
 /** Saldos iniciales por cuenta a partir de los ajustes (`openingBalance`, `openingNequi`, `openingCash`). */
 export const openingsFromSettings = (settings = {}) => Object.fromEntries(ACCOUNTS.map((a) => [a.id, Number(settings[a.opening]) || 0]));
 

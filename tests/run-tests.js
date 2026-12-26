@@ -10,7 +10,7 @@ import {
   monthSummary, dailySeries, monthlyTrend, categoryMonthlyMatrix, weekdayPattern,
   averageMonthlyNet, wishlistPlan, previousMonth, spendingByCategory, loanStatus, loansSummary,
   wishPlan, wishPlansSummary, usdAccount, usdFeesMonthly, liquidity, usdPosition, healthMetrics,
-  accountBalances, openingsFromSettings, budgetsByCategory, budgetDayOf,
+  accountBalances, openingsFromSettings, budgetsByCategory, budgetDayOf, availableFunds,
 } from '../js/analytics.js';
 import { usd, usdPlain, addMonths, monthRange, daysInMonth, parseDate, dateLabel } from '../js/format.js';
 import { mergeSettings, mergeEntity } from '../js/sync.js';
@@ -1534,6 +1534,25 @@ test('traslado de OnTop: al Banco llegan unos pesos menos que los anunciados', (
   assertEqual(run([send], { usd: [move({ id: 'm', cop: 342950, cents: 5000 })] }).txs.length, 1, 'pesos parecidos, dólares muy distintos');
   const income = (amount, date = '2026-12-24') => ({ transactions: [createTransaction({ type: 'income', amount, date, accountId: 'bank' })] });
   assertDeep([run([got(342988)], income(343000)).txs.length, run([got(342988)], income(343000, '2026-12-23')).txs.length], [0, 1], 'ingreso a mano: solo el mismo día');
+});
+
+test('availableFunds: OnTop suma al disponible a la tasa; sin tasa no hay un 0 falso', () => {
+  const data = {
+    transactions: [
+      createTransaction({ type: 'income', amount: 3500000, usdCents: 100000, date: '2026-12-01' }),
+      createTransaction({ type: 'expense', amount: 200000, date: '2026-12-02', accountId: 'bank' }),
+    ],
+    usd: [createUsdMove({ kind: 'convert', cents: 20000, cop: 700000, date: '2026-12-03' }), createUsdMove({ kind: 'convert', cents: 10000, cop: 350000, date: '2026-12-30' })],
+    loans: [], openings: { cash: 50000 }, today: '2026-12-10',
+  };
+  const f = availableFunds({ ...data, rate: 3600 });
+  assertDeep([f.accounts.bank, f.ontopCents, f.ontopCop, f.total, f.complete], [500000, 80000, 2880000, 3430000, true], 'el traslado futuro no resta aún');
+  const off = availableFunds(data);
+  assertDeep([off.ontopCents, off.ontopCop, off.total, off.complete], [80000, null, 550000, false]);
+  assertEqual(off.total, liquidity(data), 'liquidity sigue siendo solo pesos');
+  const none = availableFunds({ ...data, transactions: [], usd: [] });
+  assertDeep([none.ontopCop, none.total, none.complete], [0, 50000, true], 'sin dólares no hace falta tasa');
+  assertEqual(availableFunds({ transactions: [], usd: [createUsdMove({ kind: 'out', cents: 1000, date: '2026-12-01' })], today: '2026-12-10', rate: 3000 }).total, -30000, 'saldo negativo también cuenta');
 });
 
 run();

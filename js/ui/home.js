@@ -1,14 +1,14 @@
 // Vista Inicio: indicadores del mes (balance, presupuesto, por pagar, ahorro, deudas), alertas,
 // categorías y movimientos recientes.
 
-import { monthSummary, dailySeries, previousMonth, loanStatus, loansSummary, accountBalances, openingsFromSettings, usdPosition } from '../analytics.js';
+import { monthSummary, dailySeries, previousMonth, loanStatus, loansSummary, availableFunds, openingsFromSettings } from '../analytics.js';
 import * as store from '../store.js';
 import * as sync from '../sync.js';
 import { getTrm, effectiveRate } from '../trm.js';
 import { loadDemo, clearDemo, hasDemo } from '../demo.js';
 import { computeAlerts } from '../alerts.js';
-import { LOAN, LOAN_CATEGORY, TX, ACCOUNTS, usdTransferRows, budgetMonthOf } from '../model.js';
-import { esc, money, moneyShort, pct, dateLabel, usd } from '../format.js';
+import { LOAN, LOAN_CATEGORY, TX, ACCOUNTS, ONTOP, usdTransferRows, budgetMonthOf } from '../model.js';
+import { esc, money, moneyShort, pct, dateLabel, usd, fxRate } from '../format.js';
 import { viewHead, emptyState, meter, statusTag, catIcon, txItem, readLocal, writeLocal, confirmDialog, toast, CHEVRON } from './components.js';
 import { cumulativeChart, donutChart } from './charts.js';
 import { pickAndImport } from './settings.js';
@@ -110,7 +110,7 @@ export function render(el, ctx) {
   });
 
   if (ctx.isDesktop && s.expense > 0) {
-    cumulativeChart(el.querySelector('#chart-cum'), dailySeries({ transactions: ctx.transactions, budgets: ctx.budgets, month: ctx.month }), ctx.today);
+    cumulativeChart(el.querySelector('#chart-cum'), dailySeries({ transactions: ctx.transactions, budgets: ctx.budgets, planned: ctx.planned, month: ctx.month }), ctx.today);
     donutChart(el.querySelector('#chart-donut'), donutItems(s));
   }
 }
@@ -175,7 +175,6 @@ function kpis(s, ctx, loanStatuses) {
   return `<section class="kpis top-kpis" aria-label="Indicadores principales">
     ${liquidTile(ctx)}
     ${flowTile(s)}
-    ${usdTile(ctx)}
     ${budgetTile(s)}
   </section>
   <section class="kpis home-kpis ${debts ? 'has-debts' : ''}" aria-label="Más indicadores del mes">
@@ -185,16 +184,24 @@ function kpis(s, ctx, loanStatuses) {
   </section>`;
 }
 
-/** COP disponibles: lo que tienes hoy en pesos, repartido en Banco, Nequi y Efectivo (ver analytics.accountBalances). */
+/** Disponible hoy por cuenta: Banco, Nequi, Efectivo y OnTop (en US$, con su equivalente en pesos). Ver analytics.availableFunds. */
 function liquidTile(ctx) {
-  const b = accountBalances({ transactions: ctx.transactions, usd: ctx.usd, loans: ctx.loans, openings: openingsFromSettings(ctx.settings), today: ctx.today });
-  const total = b.total;
-  const accounts = ACCOUNTS.map((a) => `<li><span aria-hidden="true">${a.icon}</span> ${esc(a.name)} <strong class="${b[a.id] < 0 ? 'bad' : ''}">${b[a.id] < 0 ? '−' : ''}${esc(money(Math.abs(b[a.id])))}</strong></li>`).join('');
+  const eff = effectiveRate(ctx.settings);
+  const f = availableFunds({ transactions: ctx.transactions, usd: ctx.usd, loans: ctx.loans, openings: openingsFromSettings(ctx.settings), today: ctx.today, rate: eff?.value });
+  const signed = (n, fmt) => `${n < 0 ? '−' : ''}${esc(fmt(Math.abs(n)))}`;
+  const accounts = ACCOUNTS.map((a) => `<li><span aria-hidden="true">${a.icon}</span> ${esc(a.name)} <strong class="${f.accounts[a.id] < 0 ? 'bad' : ''}">${signed(f.accounts[a.id], money)}</strong></li>`).join('');
+  const hasUsd = f.ontopCents !== 0;
+  const ontop = `<li><a href="#/patrimonio?t=dolares"><span aria-hidden="true">${ONTOP.icon}</span> ${esc(ONTOP.name)} <strong class="${f.ontopCents < 0 ? 'bad' : ''}">${signed(f.ontopCents, usd)}</strong>
+    ${hasUsd ? `<small>${f.complete ? `≈ ${signed(f.ontopCop, money)}` : 'Sin TRM para pasarlo a pesos'}</small>` : ''}</a></li>`;
+  const approx = hasUsd && f.complete;
+  const note = !f.complete ? 'Solo pesos: no incluye OnTop porque no hay TRM disponible.'
+    : approx ? `Aproximado: incluye OnTop a ${eff.manual ? 'tu tasa' : 'la TRM'} de ${esc(fxRate(eff.value))}` : 'Lo que tienes hoy en tus cuentas';
+  const negative = f.total < 0 ? 'Saldo negativo: ¿falta tu saldo inicial? <a href="#/ajustes">Configúralo</a>' : '';
   return `<div class="kpi hero k-liquid">
-    <div class="label">COP disponibles</div>
-    <div class="value hero-value ${total >= 0 ? '' : 'bad'}">${total < 0 ? '−' : ''}${esc(money(Math.abs(total)))}</div>
-    <div class="sub">${total < 0 ? 'Saldo negativo: ¿falta tu saldo inicial? <a href="#/ajustes">Configúralo</a>' : 'Lo que tienes hoy en pesos, sin contar dólares'}</div>
-    <ul class="acct-list" aria-label="Saldo por cuenta">${accounts}</ul>
+    <div class="label">${f.complete ? 'Disponible' : 'Disponible en pesos'}</div>
+    <div class="value hero-value ${f.total >= 0 ? '' : 'bad'}">${approx ? '≈ ' : ''}${signed(f.total, money)}</div>
+    <div class="sub">${[negative, negative && !hasUsd ? '' : note].filter(Boolean).join('<br>')}</div>
+    <ul class="acct-list" aria-label="Saldo por cuenta">${accounts}${ontop}</ul>
   </div>`;
 }
 
@@ -209,18 +216,6 @@ function flowTile(s) {
     <div class="value ${cls}">${s.net < 0 ? '−' : s.net > 0 ? '+' : ''}${esc(money(Math.abs(s.net)))}</div>
     <div class="sub">${sub}</div>
   </div>`;
-}
-
-/** Patrimonio en dólares: saldo en USD y su equivalente en pesos a la tasa vigente. */
-function usdTile(ctx) {
-  const eff = effectiveRate(ctx.settings);
-  const p = usdPosition({ moves: ctx.usd, transactions: ctx.transactions, rate: eff?.value });
-  const bal = Math.max(p.balanceCents, 0);
-  return `<a class="kpi k-usd" href="#/patrimonio?t=dolares">
-    <div class="label">Patrimonio en dólares</div>
-    <div class="value">${esc(usd(bal))}</div>
-    <div class="sub">${p.value != null ? `≈ <strong>${esc(money(p.value))}</strong>` : 'Sin tasa disponible'}</div>
-  </a>`;
 }
 
 /** Presupuesto: gastado de presupuestado, barra con la marca del día del mes y proyección. */

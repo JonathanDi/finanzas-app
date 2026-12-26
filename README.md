@@ -17,7 +17,7 @@ repositorio sigue llamándose `finanzas-app` para no romper la dirección public
 
 | Vista | Para qué |
 |---|---|
-| Inicio | COP disponibles (Banco, Nequi y Efectivo), flujo neto del mes, patrimonio en dólares, ejecución del presupuesto, lo que falta pagar este mes, ahorro, deudas, las 3 alertas principales y avance por categoría |
+| Inicio | Disponible por cuenta (Banco, Nequi, Efectivo y OnTop en US$ con su equivalente en pesos), flujo neto del mes, ejecución del presupuesto, lo que falta pagar este mes, ahorro, deudas, las 3 alertas principales y avance por categoría |
 | Movimientos | Lista por día, filtros, edición, exportar CSV |
 | Planificación → Presupuesto | Presupuesto mensual por categoría, copiar del mes anterior y gastos de «Solo este mes» (se planean hasta 12 meses adelante) |
 | Planificación → Deseos | Lista de compras deseadas, plan de ahorro mensual por deseo (calculadora), abonos y avance vs. plan |
