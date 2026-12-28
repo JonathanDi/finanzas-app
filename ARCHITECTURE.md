@@ -95,6 +95,7 @@ Montos: **enteros en COP, siempre positivos**; el signo lo da `type`.
 
 - **Propuesta:** `suggestCountMonth` (recurring.js) solo elige el valor inicial de un gasto nuevo (segundo pago de un fijo, o sueldo
   del mes siguiente ya recibido); nunca reescribe lo guardado.
+- **Sueldo del mes** (`analytics.salaryPlan`, tarjeta de Inicio) y **Cuadrar saldos** (`model.buildAdjustment`, `ui/reconcile.js`).
 - **Por fecha real:** `accountBalances`, `usdAccount`, `usdPosition`, cruces de la bandeja del correo, TRM.
 - **Por mes asignado:** `monthSummary`, `dailySeries`, tendencia, matriz, patrón semanal, promedio, fees, alertas, y la lista y los totales de
   Movimientos (por eso la lista de una categoría suma lo mismo que Inicio). Lo pagado en el mes visible que cuenta para otro va al

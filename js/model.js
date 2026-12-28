@@ -206,6 +206,18 @@ export const countMonthFor = ({ type, date, countMonth }) => (type !== TX.TRANSF
 /** Mes ('YYYY-MM') en el que cuenta el movimiento. Todo cálculo mensual de presupuesto y flujo pasa por aquí. */
 export const budgetMonthOf = (tx) => countMonthFor(tx) || monthKey(tx.date);
 
+/**
+ * Ajuste de saldo: `diff` = real − app (pesos; centavos de USD en OnTop). En pesos es un ingreso o gasto sin identificar;
+ * en OnTop una entrada o salida sin pesos, que solo mueve el saldo. null si ya cuadra.
+ */
+export function buildAdjustment({ walletId, diff, date }) {
+  if (!diff) return null;
+  const description = 'Ajuste de saldo';
+  if (walletId === ONTOP.id) return { move: createUsdMove({ kind: diff > 0 ? USD.IN : USD.OUT, cents: Math.abs(diff), date, description }) };
+  return { tx: createTransaction({ type: diff > 0 ? TX.INCOME : TX.EXPENSE, amount: Math.abs(diff), date, accountId: walletId,
+    categoryId: diff > 0 ? 'otros-ingresos' : 'otros', description }) };
+}
+
 export function budgetId(month, categoryId) { return `${month}:${categoryId}`; }
 
 const toInt = (v) => {

@@ -15,7 +15,8 @@ queda un aviso con **Revisar** para volver a abrirla.
 - El workflow guarda **solo** monto, fecha, comercio o llave, últimos dígitos de las cuentas y, en OnTop, orden y banco destino (no el titular); el cuerpo del correo no se escribe ni se imprime.
 - Registrar crea el movimiento con id `mail:<id del mensaje de Gmail>`: confirmar o descartar dos veces no duplica, y un pago descartado no vuelve.
 - **Lo que ya registraste a mano no se pide otra vez:** si existe un movimiento tuyo con el mismo tipo, monto y fecha, ese pago se da por registrado.
-- Descripción inicial: `QR a llave 0011…`, el comercio de la compra o `Transferencia a cuenta *9876…`. La categoría se toma del último
+- Descripción inicial: el nombre que le diste la última vez a esa llave o cuenta; si es nueva, `QR a llave 0011…` o
+  `Transferencia a cuenta *9876…`. En compras, el comercio. La categoría se toma del último
   movimiento con la misma llave, comercio o cuenta; si no hay, de las palabras clave del comercio; si no, "Otros".
 - Los pagos salen de la cuenta **Banco**. Una transferencia a una cuenta tuya (por ejemplo Nequi) se propone como **traslado**, no como gasto:
   el ajuste `mailAccountMap` (últimos dígitos → cuenta, p. ej. `{"1234": "nequi"}`) dice cuáles son tuyas.

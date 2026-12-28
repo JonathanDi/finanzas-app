@@ -824,3 +824,16 @@ export function healthMetrics({ transactions, categories, month, liquid, minDelt
   }
   return { savingsRate: trend.savingsRate, income: trend.income, expense: trend.expense, avgMonthlyExpense, runwayMonths, topChange };
 }
+
+/**
+ * Cómo va el sueldo que cuenta para el mes de `summary` (de monthSummary). null si ese mes no tiene sueldo.
+ * `planned`: gastos de «Solo este mes» de categorías no fijas que aún no se han hecho (los fijos ya van en pendingFixed).
+ */
+export function salaryPlan({ transactions, summary }) {
+  const salary = sum(live(transactions).filter((t) => isIncome(t) && t.categoryId === 'salario' && budgetMonthOf(t) === summary.month), (t) => t.amount);
+  if (!salary) return null;
+  const planned = sum(summary.byCategory.filter((c) => !c.fixed && c.budgetOnce > 0),
+    (c) => Math.max(0, c.budgetOnce - Math.max(0, c.spent - c.budgetBase)));
+  const pending = summary.pendingFixed + summary.pendingLoanPayments;
+  return { month: summary.month, salary, spent: summary.expense, pending, planned, free: salary - summary.expense - pending - planned };
+}

@@ -1,14 +1,15 @@
 // Vista Inicio: indicadores del mes (balance, presupuesto, por pagar, ahorro, deudas), alertas,
 // categorías y movimientos recientes.
 
-import { monthSummary, dailySeries, previousMonth, loanStatus, loansSummary, availableFunds, openingsFromSettings } from '../analytics.js';
+import { monthSummary, dailySeries, previousMonth, loanStatus, loansSummary, availableFunds, openingsFromSettings, salaryPlan } from '../analytics.js';
+import { openReconcile } from './reconcile.js';
 import * as store from '../store.js';
 import * as sync from '../sync.js';
 import { getTrm, effectiveRate } from '../trm.js';
 import { loadDemo, clearDemo, hasDemo } from '../demo.js';
 import { computeAlerts } from '../alerts.js';
-import { LOAN, LOAN_CATEGORY, TX, ACCOUNTS, ONTOP, usdTransferRows, budgetMonthOf } from '../model.js';
-import { esc, money, moneyShort, pct, dateLabel, usd, fxRate } from '../format.js';
+import { LOAN, LOAN_CATEGORY, TX, ACCOUNTS, ONTOP, usdTransferRows, budgetMonthOf, createBudget } from '../model.js';
+import { esc, money, moneyShort, pct, dateLabel, usd, fxRate, addMonths, monthLabel, MONTHS } from '../format.js';
 import { viewHead, emptyState, meter, statusTag, catIcon, txItem, readLocal, writeLocal, confirmDialog, toast, CHEVRON } from './components.js';
 import { cumulativeChart, donutChart } from './charts.js';
 import { pickAndImport } from './settings.js';
@@ -65,6 +66,7 @@ export function render(el, ctx) {
     ${hasDemo(ctx) ? demoBanner() : ''}
     ${ctx.mailPending?.length ? mailBanner(ctx.mailPending.length) : ''}
     ${kpis(s, ctx, loanStatuses)}
+    ${salaryCard(s, ctx)}
     <div class="dash">
       <div class="stack span-7">
         ${alerts.length ? alertsCard(alerts) : ''}
@@ -78,6 +80,8 @@ export function render(el, ctx) {
   </div>`;
 
   const view = el.querySelector('.home-view');
+  view.querySelector('[data-reconcile]')?.addEventListener('click', () => openReconcile({ data: ctx, today: ctx.today }));
+  view.querySelector('[data-copy-budget]')?.addEventListener('click', (e) => copyBudget(ctx, e.currentTarget.dataset.copyBudget));
   view.querySelector('[data-review-mail]')?.addEventListener('click', () => ctx.reviewMail());
   view.querySelector('[data-pending]')?.addEventListener('toggle', (e) => { open.pending = e.currentTarget.open; });
   view.addEventListener('click', (e) => {
@@ -167,6 +171,40 @@ async function removeDemo() {
   toast('Datos de prueba borrados');
 }
 
+/* ---------- Sueldo ---------- */
+
+const monthName = (m) => MONTHS[Number(m.slice(5, 7)) - 1].toLowerCase();
+
+/** El sueldo que ya llegó: el del mes siguiente si ya está (lo estás gastando), si no el del mes visible. */
+function salaryCard(s, ctx) {
+  const next = ctx.month === ctx.today.slice(0, 7) ? salaryPlan({ transactions: ctx.transactions, summary: summarize(ctx, addMonths(ctx.month, 1)) }) : null;
+  const p = next || salaryPlan({ transactions: ctx.transactions, summary: s });
+  if (!p) return '';
+  const prev = previousMonth(p.month);
+  const has = (m) => ctx.budgets.some((b) => b.month === m && b.amount > 0 && !b.deleted);
+  const line = (label, value, sign = '−') => `<div class="kv"><dt>${label}</dt><dd class="num">${value ? sign : ''}${esc(money(value))}</dd></div>`;
+  return `<section class="card salary-card" aria-label="Sueldo de ${esc(monthName(p.month))}">
+    <div class="card-head"><h2>Sueldo de ${esc(monthName(p.month))}</h2></div>
+    <dl class="kv-list">
+      ${line('Llegó', p.salary, '')}
+      ${line('Ya gastado', p.spent)}
+      ${line('Fijos y cuotas por pagar', p.pending)}
+      ${p.planned ? line('Planeado solo ese mes', p.planned) : ''}
+      <div class="kv total"><dt>Te queda libre</dt><dd class="num ${p.free < 0 ? 'bad' : ''}">${p.free < 0 ? '−' : ''}${esc(money(Math.abs(p.free)))}</dd></div>
+    </dl>
+    ${has(p.month) ? '' : `<p class="hint">${esc(monthLabel(p.month))} no tiene presupuesto, así que los fijos por pagar no se están descontando.</p>
+      ${has(prev) ? `<button type="button" class="btn primary small" data-copy-budget="${p.month}">Copiar el de ${esc(monthName(prev))}</button>` : ''}`}
+  </section>`;
+}
+
+async function copyBudget(ctx, month) {
+  const prev = previousMonth(month);
+  const made = ctx.budgets.filter((b) => b.month === prev && b.amount > 0 && !b.deleted)
+    .map((b) => createBudget({ month, categoryId: b.categoryId, amount: b.amount }));
+  for (const b of made) await store.put('budgets', b);
+  toast(`Presupuesto de ${monthName(month)} copiado`, { actionLabel: 'Deshacer', onAction: async () => { for (const b of made) await store.put('budgets', { ...b, amount: 0 }); } });
+}
+
 /* ---------- Indicadores ---------- */
 
 function kpis(s, ctx, loanStatuses) {
@@ -202,6 +240,7 @@ function liquidTile(ctx) {
     <div class="value hero-value ${f.total >= 0 ? '' : 'bad'}">${approx ? '≈ ' : ''}${signed(f.total, money)}</div>
     <div class="sub">${[negative, negative && !hasUsd ? '' : note].filter(Boolean).join('<br>')}</div>
     <ul class="acct-list" aria-label="Saldo por cuenta">${accounts}${ontop}</ul>
+    <button type="button" class="btn ghost small" data-reconcile>Cuadrar saldos</button>
   </div>`;
 }
 

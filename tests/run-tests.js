@@ -10,7 +10,7 @@ import {
   monthSummary, dailySeries, monthlyTrend, categoryMonthlyMatrix, weekdayPattern,
   averageMonthlyNet, wishlistPlan, previousMonth, spendingByCategory, loanStatus, loansSummary,
   wishPlan, wishPlansSummary, usdAccount, usdFeesMonthly, liquidity, usdPosition, healthMetrics,
-  accountBalances, openingsFromSettings, budgetsByCategory, budgetDayOf, availableFunds,
+  accountBalances, openingsFromSettings, budgetsByCategory, budgetDayOf, availableFunds, salaryPlan,
 } from '../js/analytics.js';
 import { usd, usdPlain, addMonths, monthRange, daysInMonth, parseDate, dateLabel } from '../js/format.js';
 import { mergeSettings, mergeEntity } from '../js/sync.js';
@@ -22,7 +22,7 @@ import {
   inboxPathFor, inboxItem, inboxToTransactions, senderAuthenticated, classifyMail, mergeInbox,
 } from '../js/bancolombia.js';
 import { parseMoney, parsePastedMoney, transactionsCsv } from '../js/ui/components.js';
-import { gmfAmount, gmfApplies, buildOntopRecord, feeCopFor, usdTransferRows, walletOf, budgetMonthOf, createPlanned, validatePlanned } from '../js/model.js';
+import { gmfAmount, gmfApplies, buildOntopRecord, feeCopFor, usdTransferRows, walletOf, budgetMonthOf, createPlanned, validatePlanned, buildAdjustment } from '../js/model.js';
 import { parseOntopEmail } from '../js/ontop.js';
 import * as fx from './fixtures.js';
 
@@ -628,6 +628,30 @@ test('mes propuesto: segundo pago fijo del mes y gastos después del sueldo', ()
   assert(of({ type: 'income', categoryId: 'mercado', amount: 5000, date: '2026-12-24' }) === null, 'ingresos no');
 });
 
+test('cuadrar saldos: pesos como gasto o ingreso, OnTop solo mueve el saldo', () => {
+  const short = buildAdjustment({ walletId: 'bank', diff: -500, date: '2026-12-27' }).tx;
+  assert(short.type === 'expense' && short.amount === 500 && short.accountId === 'bank', 'falta plata');
+  assert(buildAdjustment({ walletId: 'cash', diff: 300, date: '2026-12-27' }).tx.type === 'income', 'sobra plata');
+  const m = buildAdjustment({ walletId: 'ontop', diff: 2500, date: '2026-12-27' }).move;
+  assert(m.kind === 'in' && m.cents === 2500 && !m.cop, 'OnTop');
+  assert(buildAdjustment({ walletId: 'bank', diff: 0, date: '2026-12-27' }) === null, 'ya cuadra');
+});
+
+test('sueldo del mes: libre = sueldo − gastado − fijos − planeado', () => {
+  const transactions = [{ type: 'income', categoryId: 'salario', amount: 1000, date: '2026-12-23', countMonth: '2027-01' }];
+  const summary = { month: '2027-01', expense: 100, pendingFixed: 200, pendingLoanPayments: 50,
+    byCategory: [{ fixed: false, budgetOnce: 300, budgetBase: 0, spent: 40 }] };
+  assert(salaryPlan({ transactions, summary }).free === 390, 'libre');
+  assert(salaryPlan({ transactions: [], summary }) === null, 'sin sueldo');
+});
+
+test('correo: repite el nombre que le diste a una cuenta', () => {
+  const parsed = { ok: true, kind: 'transfer', instrument: 'account', amount: 5, date: '2026-12-27', destMask: '316', description: 'Transferencia a cuenta *316' };
+  const prev = [{ type: 'expense', description: 'Arriendo', date: '2026-12-01', tags: ['cuenta:316'] }];
+  assert(emailToTransaction(parsed, { messageId: '1', transactions: prev }).tx.description === 'Arriendo', 'recordado');
+  assert(emailToTransaction(parsed, { messageId: '1' }).tx.description === parsed.description, 'sin historial');
+});
+
 // ---------- sincronización de preferencias ----------
 test('settings: claves sincronizadas y propias del dispositivo', () => {
   for (const k of ['syncToken', 'syncRepo', 'syncPath', 'lastSyncAt', 'lastPushAt', 'seeded', 'theme']) {
@@ -1155,7 +1179,7 @@ test('emailToTransaction: categoría por keyword del comercio y por historial de
   ];
   const qr = emailToTransaction(parseBancolombiaEmail(MAIL_QR), { messageId: 'm2', categories: fx.categories, transactions: history });
   assertEqual(qr.tx.categoryId, 'restaurantes');   // el más reciente no borrado con esa llave
-  assertEqual(qr.tx.description, 'QR a llave 0011223344');
+  assertEqual(qr.tx.description, 'Cena');   // y repite el nombre que le diste
 });
 
 test('emailToTransaction: tarjeta de crédito, texto no reconocido y falta de id no se registran', () => {

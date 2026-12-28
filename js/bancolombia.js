@@ -127,6 +127,14 @@ export function counterpartyTag(parsed) {
   return key ? `${parsed.kind === 'received' ? 'origen' : 'comercio'}:${key}` : null;
 }
 
+/** El nombre que le pusiste la última vez a esa llave o cuenta (los comercios ya traen el suyo en el correo). */
+function rememberedName(tag, type, transactions) {
+  if (!/^(llave|cuenta):/.test(tag || '')) return null;
+  return transactions
+    .filter((t) => !t.deleted && t.type === type && (t.tags || []).includes(tag) && t.description && !/^(QR a llave|Transferencia a cuenta) /.test(t.description))
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.createdAt).localeCompare(String(a.createdAt)))[0]?.description || null;
+}
+
 /**
  * Borrador de movimiento a partir de un correo reconocido (la app lo muestra para que lo confirmes). El id sale del
  * mensaje de Gmail: confirmar o descartar dos veces el mismo correo no genera otro movimiento. La descripción es la
@@ -179,7 +187,7 @@ export function emailToTransaction(parsed, { messageId, categories = [], transac
     date: parsed.date,
     accountId: 'bank',
     categoryId: categoryId || (type === TX.INCOME ? 'otros-ingresos' : 'otros'),
-    description: parsed.description,
+    description: rememberedName(tag, type, transactions) || parsed.description,
     tags: [MAIL_TAG, ...(tag ? [tag] : [])],
   });
   return { ok: true, tx };
