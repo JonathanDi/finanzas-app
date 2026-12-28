@@ -15,7 +15,7 @@ import {
 import { usd, usdPlain, addMonths, monthRange, daysInMonth, parseDate, dateLabel } from '../js/format.js';
 import { mergeSettings, mergeEntity } from '../js/sync.js';
 import { computeAlerts } from '../js/alerts.js';
-import { dueRecurring, applyRecurring, recurringId, createTemplate, templateToTransaction, coveredRecurring, recurringCandidates } from '../js/recurring.js';
+import { dueRecurring, applyRecurring, recurringId, createTemplate, templateToTransaction, coveredRecurring, recurringCandidates, suggestCountMonth } from '../js/recurring.js';
 import { parseQuickEntry, suggestCategory, normalize } from '../js/categorizer.js';
 import {
   parseBancolombiaEmail, parseCopAmount, emailToTransaction, isBancolombiaSender, counterpartyTag, mailTxId,
@@ -609,6 +609,23 @@ test('computeAlerts: plan de deseo atrasado', () => {
   assert(a.message.includes('900.000') && a.message.includes('600.000'), a.message);
   const noToday = computeAlerts({ summary: small(), wishlist: wl, settings: DEFAULT_SETTINGS });
   assert(!noToday.some((x) => x.id.startsWith('wish-plan-behind')), 'sin today no evalúa planes');
+});
+
+// ---------- mes propuesto ----------
+test('mes propuesto: segundo pago fijo del mes y gastos después del sueldo', () => {
+  const categories = [{ id: 'claro', fixed: true }, { id: 'mercado' }];
+  const transactions = [
+    { id: 'a', type: 'expense', categoryId: 'claro', amount: 69400, date: '2026-12-05', description: 'Claro' },
+    { id: 's', type: 'income', categoryId: 'salario', amount: 1, date: '2026-12-23', countMonth: '2027-01', description: 'Salario' },
+  ];
+  const templates = [{ recurring: true, type: 'expense', amount: 1914308, name: 'Cuota apto', description: 'Cuota apto' }];
+  const of = (p, txs = transactions) => suggestCountMonth({ type: 'expense', description: '', ...p }, { transactions: txs, categories, templates }).month;
+  assert(of({ categoryId: 'claro', amount: 69400, date: '2026-12-28' }) === '2027-01', 'segundo fijo');
+  assert(of({ categoryId: 'claro', amount: 69400, date: '2026-12-28' }, []) === null, 'primer fijo se queda, aunque ya llegó el sueldo');
+  assert(of({ categoryId: 'otros', amount: 1914308, date: '2026-12-28' }, [{ ...transactions[0], categoryId: 'otros', amount: 1914308 }]) === '2027-01', 'recurrente en categoría no fija');
+  assert(of({ categoryId: 'mercado', amount: 5000, date: '2026-12-24' }) === '2027-01', 'después del sueldo');
+  assert(of({ categoryId: 'mercado', amount: 5000, date: '2026-12-20' }) === null, 'antes del sueldo');
+  assert(of({ type: 'income', categoryId: 'mercado', amount: 5000, date: '2026-12-24' }) === null, 'ingresos no');
 });
 
 // ---------- sincronización de preferencias ----------

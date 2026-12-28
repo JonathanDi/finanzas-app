@@ -93,6 +93,8 @@ Montos: **enteros en COP, siempre positivos**; el signo lo da `type`.
 ### Mes al que cuenta (`countMonth`)
 `date` es siempre el día real. `budgetMonthOf(tx)` (model.js) es el mes al que cuenta: `countMonth` o, sin él, el de la fecha.
 
+- **Propuesta:** `suggestCountMonth` (recurring.js) solo elige el valor inicial de un gasto nuevo (segundo pago de un fijo, o sueldo
+  del mes siguiente ya recibido); nunca reescribe lo guardado.
 - **Por fecha real:** `accountBalances`, `usdAccount`, `usdPosition`, cruces de la bandeja del correo, TRM.
 - **Por mes asignado:** `monthSummary`, `dailySeries`, tendencia, matriz, patrón semanal, promedio, fees, alertas, y la lista y los totales de
   Movimientos (por eso la lista de una categoría suma lo mismo que Inicio). Lo pagado en el mes visible que cuenta para otro va al

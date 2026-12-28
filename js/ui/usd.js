@@ -521,7 +521,7 @@ function moveSheet({ item = null, kind = USD.IN, balanceCents = 0 }) {
   let copAuto = !m.cop;
   const isExp = () => form.elements.isExpense.checked;
   const monthFields = bindMonthFields(root, {
-    data: dataRef, countMonth: before.countMonth, recurringId: before.recurringId, selfId: item ? usdLinkedId(m.id, 'expense') : null,
+    data: dataRef, countMonth: before.countMonth, recurringId: before.recurringId, selfId: item ? usdLinkedId(m.id, 'expense') : null, auto: !item,
     current: () => ({
       type: TX.EXPENSE, date: form.elements.date.value, categoryId: isExp() ? form.elements.expenseCategoryId.value : null,
       description: form.elements.description.value, amount: parseMoney(form.elements.cop.value),

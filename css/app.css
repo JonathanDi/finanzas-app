@@ -472,6 +472,9 @@ body.privacy .money-input:not(:focus) { -webkit-text-security: disc; text-securi
 .tx-desc { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tx-meta { color: var(--muted); font-size: .8125rem; grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tx-amt { grid-row: span 2; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tx-item[aria-pressed="true"] { background: color-mix(in srgb, var(--accent-fill) 16%, transparent); box-shadow: inset 3px 0 0 var(--accent-fill); }
+.select-bar { position: sticky; bottom: calc(76px + env(safe-area-inset-bottom)); z-index: 5; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; }
+@media (min-width: 1024px) { .select-bar { bottom: 16px; } }
 .tx-amt.income { color: var(--good-ink); }
 
 .day-group + .day-group { margin-top: 16px; }

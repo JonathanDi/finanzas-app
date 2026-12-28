@@ -137,13 +137,15 @@ export function openMailInbox({ data, drafts }) {
     </div>`);
 
   const monthFields = new Map();   // id → campos "Cuenta para" de la tarjeta
+  // Lo que se registra en esta hoja también cuenta para proponer el mes de las demás tarjetas.
+  const known = { ...data, transactions: [...data.transactions] };
   const bindMonth = (li) => {
     const tx = left.get(li.dataset.id);
     if (!li.querySelector('[data-month-fields]')) return;
     const what = () => li.querySelector('[data-what]')?.value;
     const isMove = () => what() !== undefined && what() !== 'expense' && what() !== 'income';   // traslado: solo cuenta la comisión, si la hay
     const m = bindMonthFields(li, {
-      data,
+      data: known, auto: true,
       current: () => ({
         type: isReceived(tx) && !isMove() ? TX.INCOME : TX.EXPENSE, date: tx.date, categoryId: isMove() ? null : li.querySelector('[data-cat]').value,
         description: li.querySelector('[data-desc]').value, amount: tx.source === 'ontop' ? parseMoney(li.querySelector('[name="cop"]').value) : tx.amount,
@@ -249,12 +251,14 @@ export function openMailInbox({ data, drafts }) {
       const saved = await store.put('transactions', { ...tx, description: desc || tx.description, categoryId: cat || tx.categoryId, ...countsOf(tx.id) });
       const gmf = li.querySelector('[data-gmf]');
       if (gmf) { await store.setGmf(saved, gmf.checked); writeLocal(GMF_KEY, gmf.checked ? '1' : '0'); }
+      known.transactions.push(saved);
     }
     if (isReceived(tx) && originTag(tx)) {
       const others = readLocal(ORIGIN_KEY, []).filter((t) => t !== originTag(tx));
       writeLocal(ORIGIN_KEY, built ? [...others, originTag(tx)] : others);
     }
     drop(li);
+    monthFields.forEach((m, id) => { if (left.has(id)) m.paint(); });
     if (built) dropTwin(built.rec, tx.source);
     return true;
   };

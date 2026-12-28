@@ -35,6 +35,10 @@ Hay cinco secciones (Inicio, Movimientos, Planificación, Patrimonio y Análisis
 cambian en la fecha real; presupuesto, flujo del mes y análisis lo suman en el mes elegido. Si adelantas gastos con un sueldo que
 también es de ese mes, marca los dos: si marcas solo uno, el ahorro de ambos meses queda torcido.
 
+Al registrar un gasto nuevo la app propone el mes: el segundo pago de un mismo fijo pasa al siguiente y, cuando ya llegó el
+sueldo del mes siguiente, los demás gastos también (los fijos no). Se cambia en *Cuenta para*. Para mover varios ya guardados:
+*Movimientos → Seleccionar*.
+
 **Desde el correo:** los pagos y abonos de Bancolombia y los envíos de OnTop se detectan tres veces al día y quedan en una bandeja
 para confirmarlos (ver [docs/EMAIL.md](docs/EMAIL.md)).
 

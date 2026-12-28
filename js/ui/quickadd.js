@@ -168,7 +168,7 @@ export function openQuickAdd({ data, tx = null, prefill = {} }) {
 
   // A qué mes cuenta. En un traslado con OnTop solo cuenta la comisión.
   const monthFields = bindMonthFields(root, {
-    data, countMonth: init.countMonth || null, recurringId: tx?.recurringId || null, selfId: tx?.id || null,
+    data, countMonth: init.countMonth || null, recurringId: tx?.recurringId || null, selfId: tx?.id || null, auto: !editing,
     current: () => {
       const transfer = st.type === TX.TRANSFER;
       return {

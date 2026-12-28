@@ -14,8 +14,9 @@
 // y esta no se genera. Si ya se había generado y nadie la tocó, se quita; si ese pago se borra, vuelve. El pago NO usa el
 // id de la repetición: la que genere otro dispositivo lleva la fecha de vencimiento, más nueva, y lo pisaría al sincronizar.
 
-import { addMonths, daysInMonth } from './format.js';
-import { nowISO, newId, createTransaction, TX, ACCOUNT_IDS } from './model.js';
+import { addMonths, daysInMonth, monthLabel } from './format.js';
+import { normalize } from './categorizer.js';
+import { nowISO, newId, createTransaction, budgetMonthOf, TX, ACCOUNT_IDS, GMF_CATEGORY } from './model.js';
 
 export const MAX_CATCHUP_MONTHS = 12;
 export const recurringId = (templateId, month) => `rec:${templateId}:${month}`;
@@ -81,6 +82,39 @@ export function recurringCandidates({ templates, transactions, type, categoryId,
     .filter((t) => t?.recurring && t.amount > 0 && t.startMonth && month > t.startMonth && t.type === type && t.categoryId === categoryId)
     .map((template) => ({ id: recurringId(template.id, month), template }))
     .filter(({ id }) => id !== selfId && !covered.has(id) && !others.some((t) => t.id === id && !untouched(t)));
+}
+
+const sameText = (a, b) => normalize(a || '').length >= 3 && normalize(a || '') === normalize(b || '');
+const nearAmount = (a, b) => a > 0 && b > 0 && Math.abs(a - b) <= b * 0.05;
+
+/**
+ * Mes al que se propone que cuente un gasto NUEVO. Fijo (categoría fija o igual a un recurrente): si el mismo pago ya está
+ * en el mes, pasa al siguiente. Los demás: al siguiente si ya llegó el sueldo de ese mes. Nunca cambia lo ya guardado.
+ * @returns {{month:string|null, reason:string}} month null = el mes de la fecha
+ */
+export function suggestCountMonth({ type, date, categoryId, description, amount, selfId = null }, { transactions, categories, templates }) {
+  const none = { month: null, reason: '' };
+  if (type !== TX.EXPENSE || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return none;
+  const own = date.slice(0, 7);
+  const live = (transactions || []).filter((t) => t && !t.deleted && t.id !== selfId);
+  const tpl = (Array.isArray(templates) ? templates : []).find((t) => t?.recurring && t.type === type
+    && (t.amount === amount || sameText(t.description, description) || sameText(t.name, description)));
+  if (tpl || (categories || []).find((c) => c.id === categoryId)?.fixed) {
+    const same = live.filter((t) => t.type === TX.EXPENSE && t.categoryId !== GMF_CATEGORY && (tpl || t.categoryId === categoryId)
+      && (nearAmount(t.amount, amount) || sameText(t.description, description)));
+    let month = own;
+    let first = null;
+    for (let i = 0; i < 3; i++) {
+      const prior = same.find((t) => budgetMonthOf(t) === month);
+      if (!prior) break;
+      first ||= prior;
+      month = addMonths(month, 1);
+    }
+    return first ? { month, reason: `${monthLabel(own)} ya tiene este pago fijo («${first.description}»): este pasa a ${monthLabel(month)}.` } : none;
+  }
+  const next = addMonths(own, 1);
+  const paid = live.some((t) => t.type === TX.INCOME && t.categoryId === 'salario' && t.countMonth === next && t.date <= date);
+  return paid ? { month: next, reason: `Ya llegó el sueldo de ${monthLabel(next)}, así que se propone ese mes.` } : none;
 }
 
 /**

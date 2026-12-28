@@ -1,12 +1,44 @@
 // Vista Movimientos: lista agrupada por día con filtros, totales y exportación CSV.
 
-import { TX, WALLETS, walletOf, usdTransferRows, budgetMonthOf } from '../model.js';
-import { esc, money, dateLabel, number, pct, daysInMonth, MONTHS } from '../format.js';
+import { TX, WALLETS, walletOf, usdTransferRows, budgetMonthOf, countMonthFor, gmfId } from '../model.js';
+import * as store from '../store.js';
+import { esc, money, dateLabel, number, pct, daysInMonth, addMonths, monthLabel, MONTHS } from '../format.js';
 import { previousMonth, budgetDayOf } from '../analytics.js';
-import { viewHead, emptyState, txItem, download, transactionsCsv } from './components.js';
+import { viewHead, emptyState, txItem, download, transactionsCsv, toast } from './components.js';
 
 // Filtros que sobreviven a los re-render (la categoría vive en el hash: ?cat=ID).
 const filters = { type: 'all', q: '', account: '' };
+// Selección para pasar varios a otro mes: null = apagada.
+let picked = null;
+let pickedMonth = '';
+/** Los traslados no cuentan para ningún mes. */
+const movable = (t) => t.type !== TX.TRANSFER && !t.usdMove;
+const row = (t, ctx, opts) => txItem(t, ctx.catMap.get(t.categoryId), { ...opts, selected: picked && movable(t) ? picked.has(t.id) : null });
+
+/** Cambia el mes al que cuentan (y el de su 4x1000). Devuelve los registros como estaban, para deshacer. */
+async function moveToMonth(ids, month, all) {
+  const before = [];
+  for (const id of ids) {
+    for (const t of [all.find((x) => x.id === id), all.find((x) => x.id === gmfId(id))]) {
+      if (!t || before.some((b) => b.id === t.id)) continue;
+      const countMonth = countMonthFor({ type: t.type, date: t.date, countMonth: month });
+      if (countMonth === countMonthFor(t)) continue;
+      before.push(t);
+      await store.put('transactions', { ...t, countMonth, recurringId: t.recurringId?.endsWith(`:${month}`) ? t.recurringId : null });
+    }
+  }
+  return before;
+}
+
+function selectBarHtml(ctx) {
+  if (!picked) return '';
+  const months = [-1, 0, 1, 2].map((i) => addMonths(ctx.month, i));
+  return `<div class="select-bar card">
+    <span><strong class="num">${number(picked.size)}</strong> seleccionados</span>
+    <label>Pasar a <select class="input select-sm" data-move-to>${months.map((m, i) => `<option value="${m}"${i === 2 ? ' selected' : ''}>${esc(monthLabel(m))}</option>`).join('')}</select></label>
+    <button type="button" class="btn primary small" data-move${picked.size ? '' : ' disabled'}>Aplicar</button>
+  </div>`;
+}
 
 const fold = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
@@ -29,6 +61,7 @@ const TYPES = [['all', 'Todos'], [TX.EXPENSE, 'Gastos'], [TX.INCOME, 'Ingresos']
 const SEARCH_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>';
 
 export function render(el, ctx) {
+  if (pickedMonth !== ctx.month) { picked = null; pickedMonth = ctx.month; }
   const cat = ctx.params.get('cat') || '';
   el.innerHTML = `
     ${viewHead('Movimientos')}
@@ -63,7 +96,9 @@ export function render(el, ctx) {
   const paint = () => {
     current = filtered(ctx, catSel.value, counts);
     catSel.classList.toggle('active', Boolean(catSel.value));
-    listEl.innerHTML = listHtml(current, ctx, catSel.value) + elsewhereHtml(filtered(ctx, catSel.value, elsewhere), ctx);
+    const to = listEl.querySelector('[data-move-to]')?.value;
+    listEl.innerHTML = listHtml(current, ctx, catSel.value) + elsewhereHtml(filtered(ctx, catSel.value, elsewhere), ctx) + selectBarHtml(ctx);
+    if (to) listEl.querySelector('[data-move-to]')?.querySelector(`[value="${to}"]`)?.setAttribute('selected', '');
   };
 
   el.querySelector('.search').addEventListener('input', (e) => { filters.q = e.target.value; paint(); });
@@ -82,7 +117,26 @@ export function render(el, ctx) {
     history.replaceState(null, '', v ? `#/movimientos?cat=${encodeURIComponent(v)}` : '#/movimientos');
     paint();
   });
-  listEl.addEventListener('click', (e) => {
+  // En selección, la marca se atiende aquí antes de que app.js abra el movimiento.
+  listEl.onclick = async (e) => {
+    const item = e.target.closest('[data-edit-tx]');
+    if (picked && item) {
+      e.stopPropagation();   // en selección, tocar marca en vez de abrir
+      const id = item.dataset.editTx;
+      if (!item.hasAttribute('aria-pressed')) return;
+      if (!picked.delete(id)) picked.add(id);
+      paint();
+      return;
+    }
+    if (e.target.closest('[data-select]')) { picked = picked ? null : new Set(); paint(); return; }
+    if (e.target.closest('[data-move]')) {
+      const month = listEl.querySelector('[data-move-to]').value;
+      const ids = [...picked];
+      picked = null;
+      const before = await moveToMonth(ids, month, ctx.transactions);
+      toast(`Ahora cuentan para ${monthLabel(month)} ✓`, { actionLabel: 'Deshacer', onAction: async () => { for (const t of before) await store.put('transactions', t); } });
+      return;
+    }
     if (e.target.closest('[data-clear-filters]')) {
       Object.assign(filters, { type: 'all', q: '', account: '' });
       el.querySelector('.search').value = '';
@@ -96,7 +150,7 @@ export function render(el, ctx) {
     }
     if (!e.target.closest('[data-export]')) return;
     download(`movimientos-${ctx.month}.csv`, transactionsCsv(current, ctx.catMap), 'text/csv');
-  });
+  };
   paint();
 }
 
@@ -125,7 +179,7 @@ function elsewhereHtml(txs, ctx) {
   const name = MONTHS[Number(ctx.month.slice(5, 7)) - 1];
   return `<section class="day-group elsewhere" aria-labelledby="else-title">
     <h2 class="day-head"><span id="else-title">Con fecha de ${esc(name)}, cuentan para otro mes</span></h2>
-    <ul class="tx-list card">${txs.map((t) => txItem(t, ctx.catMap.get(t.categoryId), { showDate: true })).join('')}</ul>
+    <ul class="tx-list card">${txs.map((t) => row(t, ctx, { showDate: true })).join('')}</ul>
     <p class="hint">No suman en los totales de ${esc(name)}. El saldo de tus cuentas sí cambió en su fecha.</p>
   </section>`;
 }
@@ -137,6 +191,7 @@ function listHtml(txs, ctx, cat = '') {
   const totals = `<div class="totals-bar">
       <span><strong class="num">−${esc(money(expense))}</strong>${income ? ` · <strong class="num good">+${esc(money(income))}</strong>` : ''}
         <span class="muted">· ${number(txs.length)} mov.</span>${noFilters ? vsPrevHtml(ctx) : ''}</span>
+      <button type="button" class="btn ghost small" data-select aria-pressed="${Boolean(picked)}">${picked ? 'Cancelar' : 'Seleccionar'}</button>
       <button type="button" class="btn ghost small" data-export>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>CSV</button>
     </div>`;
@@ -157,7 +212,7 @@ function listHtml(txs, ctx, cat = '') {
     const total = [out ? `−${money(out)}` : '', inc ? `+${money(inc)}` : ''].filter(Boolean).join(' · ');
     return `<section class="day-group" aria-label="${esc(dateLabel(date))}">
       <h2 class="day-head"><span>${esc(dateLabel(date))}</span><span class="num">${esc(total)}</span></h2>
-      <ul class="tx-list card">${items.map((t) => txItem(t, ctx.catMap.get(t.categoryId))).join('')}</ul>
+      <ul class="tx-list card">${items.map((t) => row(t, ctx)).join('')}</ul>
     </section>`;
   });
   return totals + groups.join('');

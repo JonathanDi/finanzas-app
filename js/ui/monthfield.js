@@ -2,7 +2,7 @@
 // Los usan Nuevo movimiento, la bandeja del correo y las hojas de OnTop.
 
 import { monthKey, countMonthFor } from '../model.js';
-import { recurringCandidates, recurringId as repetitionId } from '../recurring.js';
+import { recurringCandidates, suggestCountMonth, recurringId as repetitionId } from '../recurring.js';
 import { esc, addMonths, monthLabel, MONTHS } from '../format.js';
 import { normalize } from '../categorizer.js';
 
@@ -30,21 +30,31 @@ export function monthFieldsHtml(label = 'Cuenta para') {
  * @param {string|null} [opts.countMonth] valor inicial
  * @param {string|null} [opts.recurringId]
  * @param {string|null} [opts.selfId] movimiento que se edita
+ * @param {boolean} [opts.auto] proponer el mes (solo en movimientos nuevos) mientras no lo elijas tú
  * @returns {{paint: () => void, values: () => {countMonth: string|null, recurringId: string|null}, reset: () => void}}
  */
-export function bindMonthFields(root, { data, current, countMonth = null, recurringId = null, selfId = null }) {
+export function bindMonthFields(root, { data, current, countMonth = null, recurringId = null, selfId = null, auto = false }) {
   const box = root.querySelector('[data-month-fields]');
   const monthSel = box.querySelector('[data-count-month]');
   const recField = box.querySelector('[data-rec-field]');
   const recSel = box.querySelector('[data-rec]');
   let chosen = countMonth;          // null = el mes de la fecha
   let rec = recurringId;
+  let picked = !auto || Boolean(countMonth);   // con un mes elegido o ya guardado no se propone otro
+  let reason = '';
+  const propose = (c) => {
+    if (picked) { reason = ''; return; }
+    const s = suggestCountMonth({ ...c, selfId }, { transactions: data.transactions, categories: data.categories, templates });
+    chosen = s.month;
+    reason = s.reason;
+  };
   let recTouched = Boolean(selfId);   // al editar no se propone nada: se respeta lo guardado
   const templates = Array.isArray(data.settings?.templates) ? data.settings.templates : [];
 
   const values = () => {
     const c = current();
     if (c.visible === false) return { countMonth: null, recurringId: null };
+    propose(c);
     return { countMonth: countMonthFor({ type: c.type, date: c.date, countMonth: chosen }), recurringId: rec };
   };
 
@@ -54,13 +64,14 @@ export function bindMonthFields(root, { data, current, countMonth = null, recurr
     if (box.hidden) return;
     if (c.label) box.querySelector('[data-month-label]').textContent = c.label;
     const own = monthKey(c.date);
+    propose(c);
     if (chosen === own) chosen = null;
     const months = Array.from({ length: BACK + AHEAD + 1 }, (_, i) => addMonths(own, i - BACK));
     if (chosen && !months.includes(chosen)) months.push(chosen);
     monthSel.innerHTML = months.map((m) => `<option value="${m}"${m === (chosen || own) ? ' selected' : ''}>${esc(monthLabel(m))}${m === own ? ' (el de la fecha)' : ''}</option>`).join('');
     const hint = box.querySelector('[data-month-hint]');
     hint.hidden = !chosen;
-    hint.textContent = chosen ? `Suma en ${monthLabel(chosen)}; el saldo de la cuenta cambia en la fecha real.` : '';
+    hint.textContent = chosen ? `${reason ? `${reason} ` : ''}Suma en ${monthLabel(chosen)}; el saldo de la cuenta cambia en la fecha real.` : '';
 
     const month = chosen || own;
     const list = recurringCandidates({ templates, transactions: data.transactions, type: c.type, categoryId: c.categoryId, month, selfId });
@@ -75,7 +86,7 @@ export function bindMonthFields(root, { data, current, countMonth = null, recurr
       + (kept ? `<option value="${esc(rec)}" selected>Sí, el de ${esc(monthName(month))}</option>` : '');
   }
 
-  monthSel.addEventListener('change', () => { chosen = monthSel.value; if (selfId) recTouched = false; paint(); });
+  monthSel.addEventListener('change', () => { chosen = monthSel.value; picked = true; if (selfId) recTouched = false; paint(); });
   recSel.addEventListener('change', () => { rec = recSel.value || null; recTouched = true; });
   /** Para otro movimiento en la misma hoja: conserva el mes, no el recurrente. */
   const reset = () => { rec = null; recTouched = false; };

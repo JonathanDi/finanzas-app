@@ -279,14 +279,14 @@ export function catIcon(cat) {
 }
 
 /** Fila de movimiento (botón para editar). loanBadge: marca los pagos/abonos de préstamos. */
-export function txItem(tx, cat, { showDate = false, loanBadge = true } = {}) {
+export function txItem(tx, cat, { showDate = false, loanBadge = true, selected = null } = {}) {
   const transfer = tx.type === TX.TRANSFER;
   const sign = transfer ? '⇄ ' : tx.type === TX.INCOME ? '+' : '−';
   const where = transfer ? `${accountName(walletOf(tx))} → ${accountName(tx.toAccountId)}` : accountName(walletOf(tx));
   const dollars = tx.usdMove ? tx.cents : tx.usdCents;
   const counts = countMonthFor(tx);
   const meta = [counts ? `Cuenta para ${MONTHS_SHORT[Number(counts.slice(5, 7)) - 1]}` : '', tx.usdMove ? '' : transfer ? 'Traslado' : (cat?.name || 'Sin categoría'), where, dollars > 0 ? usd(dollars) : '', showDate ? dateLabel(tx.date) : ''].filter(Boolean).join(' · ');
-  return `<li><button type="button" class="tx-item" data-edit-tx="${esc(tx.id)}">
+  return `<li><button type="button" class="tx-item" data-edit-tx="${esc(tx.id)}"${selected === null ? '' : ` aria-pressed="${selected}"`}>
     ${transfer ? catIcon({ icon: '⇄', color: '#868e96' }) : catIcon(cat)}
     <span class="tx-desc">${esc(tx.description || cat?.name || 'Movimiento')}${loanBadge && tx.loanId ? '<span class="status-tag loan">préstamo</span>' : ''}</span>
     <span class="tx-amt ${tx.type === TX.INCOME ? 'income' : transfer ? 'transfer' : ''}">${sign}${esc(money(tx.amount))}</span>
