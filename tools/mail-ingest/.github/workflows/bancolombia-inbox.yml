@@ -1,11 +1,11 @@
-# Lee Gmail una vez al día y deja los movimientos de Bancolombia y OnTop en bancolombia-pending.json; la app los ofrece al sincronizar.
+# Lee Gmail tres veces al día y deja los movimientos de Bancolombia y OnTop en bancolombia-pending.json; la app los ofrece al sincronizar.
 # Vive en el repo PRIVADO finanzas-data. Secretos requeridos (Settings → Secrets and variables → Actions):
 #   GMAIL_USER, GMAIL_APP_PASSWORD
 name: bancolombia-inbox
 
 on:
   schedule:
-    - cron: '23 1 * * *'   # 20:23 en Colombia (UTC-5). GitHub puede retrasarla; cada corrida relee los últimos 7 días
+    - cron: '23 1,12,18 * * *'   # 7:23, 13:23 y 20:23 en Colombia (UTC-5). GitHub puede retrasarla; cada corrida relee los últimos 7 días
   workflow_dispatch:
     inputs:
       diagnose:

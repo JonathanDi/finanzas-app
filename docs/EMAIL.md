@@ -1,7 +1,7 @@
 # Movimientos detectados en los correos de Bancolombia y OnTop
 
 Cada vez que pagas con la tarjeta débito, con QR, haces una transferencia o recibes plata, Bancolombia manda un correo; OnTop
-manda otro por cada envío. Un workflow de GitHub Actions los lee de Gmail una vez al día y la app te los muestra para que los confirmes. Costo: **$0**.
+manda otro por cada envío. Un workflow de GitHub Actions los lee de Gmail tres veces al día y la app te los muestra para que los confirmes. Costo: **$0**.
 
 ```
 Gmail ──IMAP (solo lectura)──► Actions en finanzas-data ──► bancolombia-pending.json ──► app (al sincronizar) ──► bandeja ──► tú confirmas
@@ -67,9 +67,9 @@ Banco, registrado o pendiente: mismos pesos (±1) con hasta 5 días de diferenci
 
 ## Límites
 
-- El cron corre una vez al día, a las 20:23 de Colombia (`23 1 * * *` en UTC); GitHub puede retrasarlo unas horas. Lo que pagues
-  después sale en la corrida del día siguiente. Para verlo ya: *Actions → Run workflow*.
-- Cada ejecución dura menos de 1 minuto y se cobra como 1: unos 30 de los 2.000 min/mes gratis de los repos privados.
+- El cron corre tres veces al día, a las 7:23, 13:23 y 20:23 de Colombia (`23 1,12,18 * * *` en UTC); GitHub puede retrasarlo varias horas. Lo que pagues
+  después sale en la siguiente corrida. Para verlo ya: *Actions → Run workflow*.
+- Cada ejecución dura menos de 1 minuto y se cobra como 1: unos 90 de los 2.000 min/mes gratis de los repos privados.
 - Cada corrida relee los últimos 7 días de correo (`LOOKBACK_DAYS`) y lo ya visto no se repite: puede atrasarse o fallar varios días
   seguidos sin perder nada. Si no corre durante más de 7 días, se pierden los más viejos.
 - La app trae el buzón **al sincronizar**, así que necesita abrirse (o estar en segundo plano) para ver los pagos nuevos.

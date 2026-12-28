@@ -35,7 +35,7 @@ Hay cinco secciones (Inicio, Movimientos, Planificación, Patrimonio y Análisis
 cambian en la fecha real; presupuesto, flujo del mes y análisis lo suman en el mes elegido. Si adelantas gastos con un sueldo que
 también es de ese mes, marca los dos: si marcas solo uno, el ahorro de ambos meses queda torcido.
 
-**Desde el correo:** los pagos y abonos de Bancolombia y los envíos de OnTop se detectan una vez al día y quedan en una bandeja
+**Desde el correo:** los pagos y abonos de Bancolombia y los envíos de OnTop se detectan tres veces al día y quedan en una bandeja
 para confirmarlos (ver [docs/EMAIL.md](docs/EMAIL.md)).
 
 **Alertas:** categoría pasada de presupuesto, ritmo que la hará pasarse (con tope diario sugerido),
