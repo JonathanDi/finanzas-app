@@ -166,6 +166,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   openingNequi: 0,             // saldo inicial de Nequi
   openingCash: 0,              // saldo inicial en efectivo
   usdRate: 0,                  // tasa COP por USD escrita a mano (0 = usar la TRM)
+  monthClosed: {},             // sobrante ya apartado en el Cierre de cada mes: {'YYYY-MM': pesos}
+  usdSubs: [],                 // pagos periódicos en dólares (ver js/upcoming.js); se sincronizan
   templates: [],               // plantillas rápidas y recurrentes (ver js/recurring.js); se sincronizan
   mailAccountMap: {},          // cuentas propias a las que transfieres: últimos dígitos → cuenta ({'1234': 'nequi'}); un envío a ellas es un traslado
   mailInbox: null,             // buzón de pagos detectados en los correos de Bancolombia (lo trae el sync; solo este dispositivo)
@@ -335,6 +337,7 @@ export function createLoan(p = {}) {
     person: (p.person || '').trim(),             // quién me prestó / a quién le presté
     principal,                                    // monto que se movió
     accountId: ACCOUNT_IDS.includes(p.accountId) ? p.accountId : null,   // cuenta donde entró / de donde salió el dinero
+    offBalance: !!p.offBalance,                   // esa plata ya estaba en el saldo: no mueve la cuenta
     totalToPay: totalToPay > 0 ? totalToPay : principal,   // incluye intereses
     date: p.date || todayStr(),                   // cuándo se movió el dinero
     dueDate: p.dueDate || null,                   // fecha límite final

@@ -24,7 +24,8 @@ async function moveToMonth(ids, month, all) {
       const countMonth = countMonthFor({ type: t.type, date: t.date, countMonth: month });
       if (countMonth === countMonthFor(t)) continue;
       before.push(t);
-      await store.put('transactions', { ...t, countMonth, recurringId: t.recurringId?.endsWith(`:${month}`) ? t.recurringId : null });
+      await store.put('transactions', { ...t, countMonth, recurringId: t.id.startsWith('rec:') ? `rec:${t.id.split(':')[1]}:${month}`   // movida, cubre la repetición del mes destino
+        : t.recurringId?.endsWith(`:${month}`) ? t.recurringId : null });
     }
   }
   return before;
@@ -101,18 +102,20 @@ export function render(el, ctx) {
     if (to) listEl.querySelector('[data-move-to]')?.querySelector(`[value="${to}"]`)?.setAttribute('selected', '');
   };
 
-  el.querySelector('.search').addEventListener('input', (e) => { filters.q = e.target.value; paint(); });
+  el.querySelector('.search').addEventListener('input', (e) => { filters.q = e.target.value; picked?.clear(); paint(); });
   el.querySelector('.seg').addEventListener('click', (e) => {
     const b = e.target.closest('[data-type-filter]');
     if (!b) return;
     filters.type = b.dataset.typeFilter;
+    picked?.clear();
     el.querySelectorAll('[data-type-filter]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
     paint();
   });
   const acctSel = el.querySelector('[data-filter="account"]');
-  acctSel.addEventListener('change', (e) => { filters.account = e.target.value; acctSel.classList.toggle('active', Boolean(filters.account)); paint(); });
+  acctSel.addEventListener('change', (e) => { filters.account = e.target.value; picked?.clear(); acctSel.classList.toggle('active', Boolean(filters.account)); paint(); });
   acctSel.classList.toggle('active', Boolean(filters.account));
   catSel.addEventListener('change', (e) => {
+    picked?.clear();
     const v = e.target.value;
     history.replaceState(null, '', v ? `#/movimientos?cat=${encodeURIComponent(v)}` : '#/movimientos');
     paint();

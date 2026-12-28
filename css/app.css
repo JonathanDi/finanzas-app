@@ -480,6 +480,10 @@ body.privacy .money-input:not(:focus) { -webkit-text-security: disc; text-securi
 .rec-list li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; }
 .rec-list li span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .b-unused summary { cursor: pointer; padding: 12px 0; color: var(--muted); font-weight: 600; }
+.up-list { list-style: none; margin: 0 0 8px; padding: 0; }
+.up-list li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.up-name { display: flex; flex-direction: column; min-width: 0; }
+.up-actions { display: flex; gap: 8px; width: 100%; justify-content: flex-end; }
 .tx-amt.income { color: var(--good-ink); }
 
 .day-group + .day-group { margin-top: 16px; }

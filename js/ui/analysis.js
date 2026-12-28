@@ -5,6 +5,7 @@ import { monthlyTrend, categoryMonthlyMatrix, weekdayPattern, dailySeries, usdFe
 import { esc, money, moneyShort, monthLabel, pct, usd } from '../format.js';
 import { viewHead, emptyState, meter, txItem } from './components.js';
 import { summarize } from './home.js';
+import { openRecategorize, openMonthClose, otherGroups } from './tools.js';
 import { trendChart, weekdayChart, dailyBarsChart } from './charts.js';
 
 const MONTHS = 6;
@@ -22,6 +23,10 @@ export function render(el, ctx) {
 
   el.innerHTML = `
     ${viewHead('Análisis')}
+    <div class="btn-row">
+      <button type="button" class="btn small" data-close-month>Cierre de ${esc(monthLabel(ctx.month))}</button>
+      <button type="button" class="btn small ghost" data-others>Ordenar «Otros» (${otherGroups(ctx.transactions).length})</button>
+    </div>
     ${healthTiles(health, ctx)}
     <div class="dash">
       <section class="card span-7" aria-labelledby="trend-title">
@@ -65,6 +70,8 @@ export function render(el, ctx) {
         ${unbudgeted(s)}
       </section>
     </div>`;
+  el.querySelector('[data-close-month]').addEventListener('click', () => openMonthClose(ctx));
+  el.querySelector('[data-others]').addEventListener('click', () => openRecategorize(ctx));
 
   // El mapa de calor arranca mostrando los meses más recientes (a la derecha).
   const hm = el.querySelector('.heatmap-wrap');

@@ -4,16 +4,26 @@ import * as store from '../store.js';
 import { accountBalances, openingsFromSettings, usdAccount } from '../analytics.js';
 import { ACCOUNTS, ONTOP, WALLETS, walletOf, usdTransferRows, buildAdjustment, parseUsdCents } from '../model.js';
 import { esc, money, usd, usdPlain, number, dateLabel } from '../format.js';
-import { openSheet, closeSheet, sheetHeader, toast, parseMoney, bindMoneyInput } from './components.js';
+import { openSheet, closeSheet, sheetHeader, toast, parseMoney } from './components.js';
 import { saveMove, removeMove } from './usd.js';
 
 const RECENT = 6;
 
-export function openReconcile({ data, today }) {
+function balances(data, today) {
   const upTo = (x) => x && !x.deleted && x.date <= today;
   const pesos = accountBalances({ transactions: data.transactions, usd: data.usd, loans: data.loans, openings: openingsFromSettings(data.settings), today });
   const ontop = usdAccount({ moves: data.usd.filter(upTo), transactions: data.transactions.filter(upTo) }).balanceCents;
-  const appValue = (id) => (id === ONTOP.id ? ontop : pesos[id]);
+  return (id) => (id === ONTOP.id ? ontop : pesos[id]);
+}
+
+async function freshData() {
+  const [transactions, usdMoves, loans, settings] = await Promise.all([store.getAll('transactions'), store.getAll('usd'), store.getAll('loans'), store.getSettings()]);
+  return { transactions, usd: usdMoves, loans, settings };
+}
+
+export function openReconcile({ data, today }) {
+  const upTo = (x) => x && !x.deleted && x.date <= today;
+  let appValue = balances(data, today);
   const fmt = (id, v) => `${v < 0 ? '−' : ''}${id === ONTOP.id ? usd(Math.abs(v)) : money(Math.abs(v))}`;
 
   const root = openSheet(`
@@ -31,7 +41,6 @@ export function openReconcile({ data, today }) {
   const form = root.querySelector('form');
   const { wallet, real } = form.elements;
   const button = form.querySelector('[type="submit"]');
-  bindMoneyInput(real);
   const realValue = () => (real.value.trim() === '' ? null : wallet.value === ONTOP.id ? parseUsdCents(real.value) : parseMoney(real.value));
 
   const paintDiff = () => {
@@ -66,7 +75,20 @@ export function openReconcile({ data, today }) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const v = realValue();
-    const built = v === null ? null : buildAdjustment({ walletId: wallet.value, diff: v - appValue(wallet.value), date: today });
+    if (v === null || button.disabled) return;
+    button.disabled = true;   // un doble toque no crea dos ajustes
+    // La hoja puede llevar rato abierta: si llegó algo por sincronización, se muestra antes de ajustar.
+    data = await freshData();
+    const shown = appValue(wallet.value);
+    appValue = balances(data, today);
+    if (appValue(wallet.value) !== shown) {
+      const typed = real.value;
+      paint();
+      real.value = typed;
+      paintDiff();
+      return toast('El saldo cambió mientras tanto. Revisa la diferencia.');
+    }
+    const built = buildAdjustment({ walletId: wallet.value, diff: v - shown, date: today });
     if (!built) return;
     let undo;
     if (built.move) { await saveMove(built.move); undo = () => removeMove(built.move); } else {

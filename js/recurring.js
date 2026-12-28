@@ -75,17 +75,23 @@ export const coveredRecurring = (transactions) => new Set((transactions || []).f
  * @param {object} args {templates, transactions, type, categoryId, month, selfId?} (selfId: movimiento que se edita)
  * @returns {{id:string, template:object}[]}
  */
-export function recurringCandidates({ templates, transactions, type, categoryId, month, selfId = null }) {
+export function recurringCandidates({ templates, transactions, type, categoryId, month, amount = null, selfId = null }) {
   const others = (transactions || []).filter((t) => t && !t.deleted && t.id !== selfId);
   const covered = coveredRecurring(others);
   return (Array.isArray(templates) ? templates : [])
-    .filter((t) => t?.recurring && t.amount > 0 && t.startMonth && month > t.startMonth && t.type === type && t.categoryId === categoryId)
+    .filter((t) => t?.recurring && t.amount > 0 && t.startMonth && month > t.startMonth && t.type === type && (t.categoryId === categoryId || t.amount === amount))
     .map((template) => ({ id: recurringId(template.id, month), template }))
     .filter(({ id }) => id !== selfId && !covered.has(id) && !others.some((t) => t.id === id && !untouched(t)));
 }
 
 const sameText = (a, b) => normalize(a || '').length >= 3 && normalize(a || '') === normalize(b || '');
 const nearAmount = (a, b) => a > 0 && b > 0 && Math.abs(a - b) <= b * 0.05;
+/** El mismo pago: igual nombre o monto; un monto solo parecido no basta si cada uno tiene su nombre (luz ≠ internet). */
+const samePayment = (t, amount, description) => sameText(t.description, description) || (amount > 0 && t.amount === amount)
+  || (nearAmount(t.amount, amount) && (!normalize(t.description || '') || !normalize(description || '')));
+export const daysApart = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
+/** A esta distancia, una repetición generada y un pago nuevo se toman como el mismo pago. */
+export const SAME_PAYMENT_DAYS = 10;
 
 /**
  * Mes al que se propone que cuente un gasto NUEVO. Fijo (categoría fija o igual a un recurrente): si el mismo pago ya está
@@ -101,7 +107,9 @@ export function suggestCountMonth({ type, date, categoryId, description, amount,
     && (t.amount === amount || sameText(t.description, description) || sameText(t.name, description)));
   if (tpl || (categories || []).find((c) => c.id === categoryId)?.fixed) {
     const same = live.filter((t) => t.type === TX.EXPENSE && t.categoryId !== GMF_CATEGORY && (tpl || t.categoryId === categoryId)
-      && (nearAmount(t.amount, amount) || sameText(t.description, description)));
+      && samePayment(t, amount, description)
+      // Una repetición generada hace pocos días es este mismo pago, no uno anterior.
+      && !(t.id.startsWith('rec:') && untouched(t) && daysApart(t.date, date) <= SAME_PAYMENT_DAYS));
     let month = own;
     let first = null;
     for (let i = 0; i < 3; i++) {

@@ -3,6 +3,7 @@
 
 import { monthSummary, dailySeries, previousMonth, loanStatus, loansSummary, availableFunds, openingsFromSettings, salaryPlan } from '../analytics.js';
 import { openReconcile } from './reconcile.js';
+import { upcomingCard, bindUpcoming } from './upcoming.js';
 import * as store from '../store.js';
 import * as sync from '../sync.js';
 import { getTrm, effectiveRate } from '../trm.js';
@@ -66,10 +67,11 @@ export function render(el, ctx) {
     ${hasDemo(ctx) ? demoBanner() : ''}
     ${ctx.mailPending?.length ? mailBanner(ctx.mailPending.length) : ''}
     ${kpis(s, ctx, loanStatuses)}
-    ${salaryCard(s, ctx)}
+    ${salaryCard(s, ctx, loanStatuses)}
     <div class="dash">
       <div class="stack span-7">
         ${alerts.length ? alertsCard(alerts) : ''}
+        ${upcomingCard(ctx, loanStatuses)}
         ${categoriesCard(s)}
       </div>
       <div class="stack span-5">
@@ -82,6 +84,7 @@ export function render(el, ctx) {
   const view = el.querySelector('.home-view');
   view.querySelector('[data-reconcile]')?.addEventListener('click', () => openReconcile({ data: ctx, today: ctx.today }));
   view.querySelector('[data-copy-budget]')?.addEventListener('click', (e) => copyBudget(ctx, e.currentTarget.dataset.copyBudget));
+  bindUpcoming(view, ctx);
   view.querySelector('[data-review-mail]')?.addEventListener('click', () => ctx.reviewMail());
   view.querySelector('[data-pending]')?.addEventListener('toggle', (e) => { open.pending = e.currentTarget.open; });
   view.addEventListener('click', (e) => {
@@ -176,9 +179,10 @@ async function removeDemo() {
 const monthName = (m) => MONTHS[Number(m.slice(5, 7)) - 1].toLowerCase();
 
 /** El sueldo que ya llegó: el del mes siguiente si ya está (lo estás gastando), si no el del mes visible. */
-function salaryCard(s, ctx) {
-  const next = ctx.month === ctx.today.slice(0, 7) ? salaryPlan({ transactions: ctx.transactions, summary: summarize(ctx, addMonths(ctx.month, 1)) }) : null;
-  const p = next || salaryPlan({ transactions: ctx.transactions, summary: s });
+function salaryCard(s, ctx, loanStatuses) {
+  const plan = (summary) => salaryPlan({ transactions: ctx.transactions, summary, loanStatuses, today: ctx.today });
+  const next = ctx.month === ctx.today.slice(0, 7) ? plan(summarize(ctx, addMonths(ctx.month, 1))) : null;
+  const p = next || plan(s);
   if (!p) return '';
   const prev = previousMonth(p.month);
   const has = (m) => ctx.budgets.some((b) => b.month === m && b.amount > 0 && !b.deleted);

@@ -2,7 +2,7 @@
 // Recibir o prestar el dinero NO es un movimiento; solo los pagos/abonos lo son (ver model.js).
 
 import * as store from '../store.js';
-import { LOAN, LOAN_CATEGORY, TX, ACCOUNTS, accountOf, createLoan, validateLoan, todayStr, monthKey } from '../model.js';
+import { LOAN, LOAN_CATEGORY, TX, ACCOUNTS, accountOf, createLoan, validateLoan, todayStr, monthKey, accountName } from '../model.js';
 import { loanStatus, loansSummary } from '../analytics.js';
 import { esc, money, moneyShort, pct, dateLabel, monthLabel, addMonths } from '../format.js';
 import {
@@ -199,7 +199,8 @@ async function markPaid(l, ctx) {
 async function deleteLoan(loan) {
   const ok = await confirmDialog({
     title: `¿Eliminar el préstamo de ${loan.person}?`,
-    message: 'Los pagos ya registrados se conservan como movimientos.',
+    message: `Los pagos ya registrados se conservan como movimientos.${loan.offBalance ? ''
+      : ` El saldo de ${accountName(accountOf(loan))} ${loan.direction === LOAN.GIVEN ? 'subirá' : 'bajará'} ${money(loan.principal)}.`}`,
     ok: 'Eliminar', danger: true,
   });
   if (!ok) return;
@@ -241,6 +242,7 @@ function editSheet(item) {
       <label class="field"><span data-label="account">${esc(DIRECTION[direction].account)}</span>
         <select class="input" name="accountId">${ACCOUNTS.map((a) => `<option value="${a.id}" ${a.id === accountOf(l) ? 'selected' : ''}>${a.icon} ${esc(a.name)}</option>`).join('')}</select>
         <small class="hint">El dinero del préstamo se suma o resta en esta cuenta. Si fue en efectivo, elige Efectivo.</small></label>
+      <label class="check"><input type="checkbox" name="offBalance"${l.offBalance ? ' checked' : ''}> Esta plata ya estaba contada en mi saldo (no mover la cuenta)</label>
       <label class="field"><span>Notas</span><textarea class="input" name="notes" placeholder="ej. sin intereses, le pago por Nequi">${esc(l.notes)}</textarea></label>
       <p class="hint" data-label="rule">${esc(ruleHint(direction))}</p>
       <p class="errors" role="alert"></p>
@@ -267,6 +269,7 @@ function editSheet(item) {
     const f = new FormData(form);
     const rec = createLoan({
       ...l,
+      offBalance: root.querySelector('[name="offBalance"]').checked,
       direction,
       person: f.get('person'),
       principal: parseMoney(f.get('principal')),

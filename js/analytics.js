@@ -739,7 +739,7 @@ export function accountBalances({ transactions, usd: usdMoves, loans, openings =
     else bal[accountOf(m)] -= cop;   // entrada con pesos pagados = compra de dólares
   }
   for (const l of live(loans)) {
-    if (!upTo(l.date)) continue;
+    if (!upTo(l.date) || l.offBalance) continue;
     bal[accountOf(l)] += l.direction === LOAN.GIVEN ? -(Number(l.principal) || 0) : (Number(l.principal) || 0);
   }
   return { ...bal, total: ACCOUNTS.reduce((n, a) => n + bal[a.id], 0) };
@@ -829,11 +829,18 @@ export function healthMetrics({ transactions, categories, month, liquid, minDelt
  * Cómo va el sueldo que cuenta para el mes de `summary` (de monthSummary). null si ese mes no tiene sueldo.
  * `planned`: gastos de «Solo este mes» de categorías no fijas que aún no se han hecho (los fijos ya van en pendingFixed).
  */
-export function salaryPlan({ transactions, summary }) {
+export function salaryPlan({ transactions, summary, loanStatuses = [], today }) {
   const salary = sum(live(transactions).filter((t) => isIncome(t) && t.categoryId === 'salario' && budgetMonthOf(t) === summary.month), (t) => t.amount);
   if (!salary) return null;
   const planned = sum(summary.byCategory.filter((c) => !c.fixed && c.budgetOnce > 0),
     (c) => Math.max(0, c.budgetOnce - Math.max(0, c.spent - c.budgetBase)));
-  const pending = summary.pendingFixed + summary.pendingLoanPayments;
+  let pending = summary.pendingFixed + summary.pendingLoanPayments;
+  // Un mes que no ha empezado: monthSummary no trae sus cuotas.
+  if (today && summary.month > today.slice(0, 7)) {
+    const due = sum(live(loanStatuses).filter((l) => l.direction === LOAN.RECEIVED && l.status !== 'paid'), (l) => Math.max(0,
+      Math.min(l.installmentAmount || 0, l.balance) - sum((l.payments || []).filter((t) => budgetMonthOf(t) === summary.month), (t) => t.amount)));
+    const reserved = sum(summary.byCategory.filter((c) => c.fixed && c.categoryId === LOAN_CATEGORY[LOAN.RECEIVED]), (c) => Math.max(0, c.budget - c.spent));
+    pending += Math.max(0, due - reserved);
+  }
   return { month: summary.month, salary, spent: summary.expense, pending, planned, free: salary - summary.expense - pending - planned };
 }

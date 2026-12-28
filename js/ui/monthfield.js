@@ -2,7 +2,7 @@
 // Los usan Nuevo movimiento, la bandeja del correo y las hojas de OnTop.
 
 import { monthKey, countMonthFor } from '../model.js';
-import { recurringCandidates, suggestCountMonth, recurringId as repetitionId } from '../recurring.js';
+import { recurringCandidates, suggestCountMonth, daysApart, SAME_PAYMENT_DAYS, recurringId as repetitionId } from '../recurring.js';
 import { esc, addMonths, monthLabel, MONTHS } from '../format.js';
 import { normalize } from '../categorizer.js';
 
@@ -74,11 +74,11 @@ export function bindMonthFields(root, { data, current, countMonth = null, recurr
     hint.textContent = chosen ? `${reason ? `${reason} ` : ''}Suma en ${monthLabel(chosen)}; el saldo de la cuenta cambia en la fecha real.` : '';
 
     const month = chosen || own;
-    const list = recurringCandidates({ templates, transactions: data.transactions, type: c.type, categoryId: c.categoryId, month, selfId });
+    const list = recurringCandidates({ templates, transactions: data.transactions, type: c.type, categoryId: c.categoryId, amount: c.amount, month, selfId });
     if (rec && !rec.endsWith(`:${month}`)) { rec = null; if (!selfId) recTouched = false; }
     // Con la plantilla ya eliminada, el vínculo guardado se conserva.
     const kept = rec && rec === recurringId && !templates.some((t) => repetitionId(t.id, month) === rec);
-    if (!recTouched) rec = suggest(list, c, own, month);
+    if (!recTouched) rec = suggest(list, c, own, month, data.transactions);
     else if (rec && !kept && !list.some((r) => r.id === rec)) rec = null;
     recField.hidden = !list.length && !kept;
     recSel.innerHTML = '<option value="">No, es otro movimiento</option>'
@@ -94,7 +94,11 @@ export function bindMonthFields(root, { data, current, countMonth = null, recurr
 }
 
 /** Se propone solo si se paga por adelantado y el monto o la descripción coinciden; queda a la vista para cambiarlo. */
-function suggest(list, { description, amount }, own, month) {
+function suggest(list, { description, amount, date }, own, month, transactions) {
+  // Ya se generó hace pocos días y el monto es el mismo: este pago la reemplaza.
+  const generated = list.filter(({ id, template }) => template.amount === amount
+    && transactions.some((t) => t.id === id && !t.deleted && daysApart(t.date, date) <= SAME_PAYMENT_DAYS));
+  if (generated.length === 1) return generated[0].id;
   if (month <= own) return null;
   const text = normalize(description || '');
   const alike = list.filter(({ template: t }) => {

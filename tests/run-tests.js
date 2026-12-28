@@ -24,6 +24,7 @@ import {
 import { parseMoney, parsePastedMoney, transactionsCsv } from '../js/ui/components.js';
 import { gmfAmount, gmfApplies, buildOntopRecord, feeCopFor, usdTransferRows, walletOf, budgetMonthOf, createPlanned, validatePlanned, buildAdjustment } from '../js/model.js';
 import { parseOntopEmail } from '../js/ontop.js';
+import { upcomingPayments, nextCharge } from '../js/upcoming.js';
 import * as fx from './fixtures.js';
 
 // ---------- runner ----------
@@ -650,6 +651,29 @@ test('correo: repite el nombre que le diste a una cuenta', () => {
   const prev = [{ type: 'expense', description: 'Arriendo', date: '2026-12-01', tags: ['cuenta:316'] }];
   assert(emailToTransaction(parsed, { messageId: '1', transactions: prev }).tx.description === 'Arriendo', 'recordado');
   assert(emailToTransaction(parsed, { messageId: '1' }).tx.description === parsed.description, 'sin historial');
+});
+
+test('próximos pagos: cobro en dólares cada 28 días, fijos y préstamo fuera del saldo', () => {
+  const sub = { id: 'p', name: 'Preply', cents: 12768, everyDays: 28, nextDate: '2026-12-31', categoryId: 'ingles' };
+  assert(nextCharge(sub, []) === '2026-12-31', 'sin registrar');
+  assert(nextCharge(sub, [{ kind: 'out', cents: 12768, date: '2026-12-30' }]) === '2027-01-28', 'ya cobrado: el siguiente');
+  const list = upcomingPayments({ today: '2026-12-27', transactions: [], subs: [sub], categories: [{ id: 'claro', name: 'Claro', type: 'expense', fixed: true }],
+    budgets: [{ month: '2026-12', categoryId: 'claro', amount: 69400 }] });
+  assert(list.length === 2 && list[0].kind === 'usd' && list[1].date === null, 'dólares y fijo sin fecha');
+  const loan = createLoan({ principal: 1000, person: 'x', date: '2026-01-01', offBalance: true });
+  assert(accountBalances({ transactions: [], loans: [loan] }).bank === 0, 'ya estaba en el saldo');
+});
+
+test('revisión: recibos distintos, repetición generada y dos suscripciones iguales', () => {
+  const categories = [{ id: 'serv', fixed: true }];
+  const luz = { id: 'a', type: 'expense', categoryId: 'serv', amount: 80000, date: '2026-12-10', description: 'Luz' };
+  const of = (p, t, templates = []) => suggestCountMonth({ type: 'expense', categoryId: 'serv', ...p }, { transactions: t, categories, templates }).month;
+  assert(of({ amount: 82000, description: 'Internet', date: '2026-12-20' }, [luz]) === null, 'luz no es internet');
+  const gen = { id: 'rec:x:2026-12', type: 'expense', categoryId: 'serv', amount: 100, date: '2026-12-12', description: 'Cuota', createdAt: 'a', updatedAt: 'a' };
+  assert(of({ amount: 100, description: 'Cuota', date: '2026-12-13' }, [gen]) === null, 'es el mismo pago generado');
+  const s = (id) => ({ id, name: id, cents: 999, everyDays: 28, nextDate: '2026-12-27' });
+  const list = upcomingPayments({ today: '2026-12-27', transactions: [], categories: [], subs: [s('a'), s('b')], usd: [{ id: 'm', kind: 'out', cents: 999, date: '2026-12-27' }] });
+  assert(list.filter((p) => p.date === '2026-12-27').length === 1, 'un pago cubre una sola');
 });
 
 // ---------- sincronización de preferencias ----------

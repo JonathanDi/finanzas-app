@@ -17,7 +17,7 @@ repositorio sigue llamándose `finanzas-app` para no romper la dirección public
 
 | Vista | Para qué |
 |---|---|
-| Inicio | Sueldo del mes (llegó, gastado, fijos por pagar y libre), cuadrar saldos, disponible por cuenta (Banco, Nequi, Efectivo y OnTop en US$ con su equivalente en pesos), flujo neto del mes, ejecución del presupuesto, lo que falta pagar este mes, ahorro, deudas, las 3 alertas principales y avance por categoría |
+| Inicio | Próximos pagos (15 días, incluidos los periódicos en dólares), sueldo del mes (llegó, gastado, fijos por pagar y libre), cuadrar saldos, disponible por cuenta (Banco, Nequi, Efectivo y OnTop en US$ con su equivalente en pesos), flujo neto del mes, ejecución del presupuesto, lo que falta pagar este mes, ahorro, deudas, las 3 alertas principales y avance por categoría |
 | Movimientos | Lista por día, filtros, edición, exportar CSV |
 | Planificación → Presupuesto | Presupuesto mensual por categoría, copiar del mes anterior y gastos de «Solo este mes» (se planean hasta 12 meses adelante) |
 | Planificación → Deseos | Lista de compras deseadas, plan de ahorro mensual por deseo (calculadora), abonos y avance vs. plan |
