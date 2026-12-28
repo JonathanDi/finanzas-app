@@ -11,6 +11,8 @@ import {
 } from './components.js';
 import { summarize } from './home.js';
 
+let showUnused = false;   // se conserva entre renders
+
 export function render(el, ctx) {
   const s = summarize(ctx);
   const spent = new Map(s.byCategory.map((c) => [c.categoryId, c]));
@@ -27,6 +29,12 @@ export function render(el, ctx) {
   const goal = Number(ctx.settings.savingsGoalPct) || 0;
   const prevName = MONTHS[Number(previousMonth(ctx.month).slice(5, 7)) - 1];
   const usedTotal = total ? s.expense / total : null;
+  // Sin monto este mes (aunque tengan gasto): recogidas al final. Si no queda ninguna a la vista (mes por armar), van todas.
+  const inUse = (c) => (plan.get(c.id)?.total || 0) > 0;
+  const shown = cats.some(inUse) ? cats.filter(inUse) : cats;
+  const unused = cats.filter((c) => !shown.includes(c));
+  const unusedSpent = unused.reduce((n, c) => n + (spent.get(c.id)?.spent || 0), 0);
+  const rows = (list) => list.map((c) => row(c, plan.get(c.id), spent.get(c.id))).join('');
 
   el.innerHTML = `
     ${viewHead('Presupuesto')}
@@ -62,7 +70,8 @@ export function render(el, ctx) {
           <div class="b-total-top"><span>Gastado <strong class="num">${esc(money(s.expense))}</strong></span><span class="muted">de ${esc(money(total))}${total ? ` · ${esc(pct(usedTotal))}` : ''}</span></div>
           ${total ? meter(usedTotal, s.expense > total ? 'over' : 'ok', `Gastado ${pct(usedTotal)} del presupuesto`) : ''}
         </div>
-        <ul class="b-list">${cats.map((c) => row(c, plan.get(c.id), spent.get(c.id))).join('')}</ul>
+        <ul class="b-list">${rows(shown)}</ul>
+        ${unused.length ? `<details class="b-unused"${showUnused ? ' open' : ''}><summary>Ver sin presupuesto (${unused.length})${unusedSpent ? ` · ${esc(money(unusedSpent))} gastado` : ''}</summary><ul class="b-list">${rows(unused)}</ul></details>` : ''}
         <p class="hint">Se guarda solo mientras escribes.</p>
       </section>
     </div>`;
@@ -83,6 +92,7 @@ export function render(el, ctx) {
     else if (e.target.closest('[data-add-once]')) openPlanned(ctx);
   });
 
+  el.querySelector('.b-unused')?.addEventListener('toggle', (e) => { showUnused = e.currentTarget.open; });
   el.querySelector('[data-copy]').addEventListener('click', () => copyPrevious(ctx, budgetOf));
 }
 
